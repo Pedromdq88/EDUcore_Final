@@ -34,6 +34,21 @@ public interface StudentJpaRepository extends JpaRepository<StudentJpaEntity, St
     @Query(value = "UPDATE student_tutors SET is_primary = 1 WHERE student_id = :studentId AND tutor_id = :tutorId", nativeQuery = true)
     int markPrimaryTutor(@Param("studentId") String studentId, @Param("tutorId") String tutorId);
 
+    @Query(value = """
+        SELECT COUNT(*) FROM student_tutors a
+          JOIN student_tutors b ON b.tutor_id = a.tutor_id
+          WHERE a.student_id = :studentId AND b.student_id = :siblingId
+        """, nativeQuery = true)
+    long shareTutor(String studentId, String siblingId);
+
+    @Modifying
+    @Query(value = """
+        INSERT INTO student_siblings(tenant_id, student_id, sibling_id)
+        VALUES (:tenantId, :first, :second)
+        ON DUPLICATE KEY UPDATE confirmed_at = confirmed_at
+        """, nativeQuery = true)
+    void confirmSiblingLink(String tenantId, String first, String second);
+
     /** A consistent parent row lock protects concurrent tutor removals for one student. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM StudentJpaEntity s WHERE s.id = :studentId AND s.tenantId = :tenantId")

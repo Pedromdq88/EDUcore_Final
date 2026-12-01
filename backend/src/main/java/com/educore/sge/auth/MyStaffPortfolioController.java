@@ -54,16 +54,16 @@ public class MyStaffPortfolioController {
     }
 
     private void apply(PortfolioJpaEntity target, PortfolioInput data) {
-        if (data == null || data.title() == null || data.title().isBlank() || data.title().trim().length() > 200)
+        if (data == null || data.title() == null || data.title().isBlank() || data.title().trim().length() > 255)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Título inválido");
-        if (data.description() == null || data.description().isBlank())
+        if (data.description() == null || data.description().isBlank() || data.description().length() > 5000)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Descripción obligatoria");
         String category = data.category() == null || data.category().isBlank()
             ? "CURSO" : data.category().trim();
         if (!CATEGORIES.contains(category))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Categoría inválida");
         String url = data.mediaUrl() == null ? "" : data.mediaUrl().trim();
-        if (url.length() > 500)
+        if (url.length() > 500 || (!url.isEmpty() && !url.matches("https?://[^\\s]+")))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "URL demasiado larga");
         target.setTitle(data.title().trim());
         target.setDescription(data.description().trim());

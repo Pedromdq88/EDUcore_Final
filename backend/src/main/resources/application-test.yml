@@ -3,7 +3,7 @@ spring:
     activate:
       on-profile: test
   datasource:
-    url: ${TEST_DB_URL:jdbc:postgresql://localhost:5432/educore_sge_test}
+    url: ${TEST_DB_URL:jdbc:mysql://localhost:3307/educore_sge_test}
     username: ${TEST_DB_USERNAME:educore_test}
     password: ${TEST_DB_PASSWORD:educore_test}
   data:

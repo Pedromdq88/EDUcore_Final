@@ -1,9 +1,4 @@
--- EDUcore V6.2: esquema original con ampliaciones minimas compatibles con Spring Boot.
--- Instalacion desde cero: ejecutar en MySQL 8.0+, con educore_sge inexistente.
--- Sin DROP, ALTER, UPDATE ni TRUNCATE. No ejecutarlo sobre un esquema ya creado.
 
-CREATE DATABASE educore_sge CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE educore_sge;
 
 -- 1. TABLA INSTITUCIONES (TENANTS)
 CREATE TABLE tenants (
@@ -547,7 +542,6 @@ CREATE TABLE historial_tutores_baja (
                                         fecha_baja DATE NULL
 );
 
--- Acceso: las fichas personales siguen en tutors e institution_staff.
 CREATE TABLE auth_users (
                             id VARCHAR(36) NOT NULL PRIMARY KEY,
                             tenant_id VARCHAR(36) NOT NULL,
@@ -577,6 +571,45 @@ CREATE TABLE auth_sessions (
                                INDEX idx_auth_sessions_expiry (expires_at)
 );
 
+INSERT INTO tenants (
+    id, name, cue_code, education_level, slug, status,
+    direccion, phone, receipt_email, fee_query_email
+) VALUES (
+             '88888888-4444-4444-4444-121212121212', 'Jardín Once Unidos',
+             '0600123-4', 'JARDIN', 'jardin-once-unidos', 'ACTIVE',
+             'Ruperto Mazpero 2550, Mar del Plata', '+54 223 472-0000',
+             'administracion@onceunidos.com', 'tesoreria@onceunidos.com'
+         );
+
+INSERT INTO school_profiles (
+    tenant_id, name, academic_year, cutoff_date, cue, sector, levels,
+    legal_name, district, dipregep, shifts, address, city, phone, email
+) VALUES (
+             '88888888-4444-4444-4444-121212121212', 'Jardín Once Unidos',
+             2026, '2026-06-30', '0600123-4', 'Privado', 'Nivel Inicial',
+             'Asociación Civil Once Unidos', 'General Pueyrredón', '1425',
+             'Mañana y Tarde', 'Ruperto Mazpero 2550', 'Mar del Plata',
+             '+54 223 472-0000', 'contacto@onceunidos.edu.ar'
+         );
+
+INSERT INTO institution_classrooms_config (id, tenant_id, name, minimum_age, shift) VALUES
+                                                                                        ('44444444-0000-0000-0000-000000000101','88888888-4444-4444-4444-121212121212','Maternal (1-2 años) (Mañana)',1,'MANANA'),
+                                                                                        ('44444444-0000-0000-0000-000000000102','88888888-4444-4444-4444-121212121212','Maternal (1-2 años) (Tarde)',1,'TARDE'),
+                                                                                        ('44444444-0000-0000-0000-000000000301','88888888-4444-4444-4444-121212121212','Primera sección (3 años) (Mañana)',3,'MANANA'),
+                                                                                        ('44444444-0000-0000-0000-000000000302','88888888-4444-4444-4444-121212121212','Primera sección (3 años) (Tarde)',3,'TARDE'),
+                                                                                        ('44444444-0000-0000-0000-000000000401','88888888-4444-4444-4444-121212121212','Segunda sección (4 años) (Mañana)',4,'MANANA'),
+                                                                                        ('44444444-0000-0000-0000-000000000402','88888888-4444-4444-4444-121212121212','Segunda sección (4 años) (Tarde)',4,'TARDE'),
+                                                                                        ('44444444-0000-0000-0000-000000000501','88888888-4444-4444-4444-121212121212','Tercera sección (5 años) (Mañana)',5,'MANANA'),
+                                                                                        ('44444444-0000-0000-0000-000000000502','88888888-4444-4444-4444-121212121212','Tercera sección (5 años) (Tarde)',5,'TARDE');
+
+INSERT INTO academic_subjects (id, tenant_id, name) VALUES
+                                                        ('55555555-0000-0000-0000-000000000001','88888888-4444-4444-4444-121212121212','Educación Física'),
+                                                        ('55555555-0000-0000-0000-000000000002','88888888-4444-4444-4444-121212121212','Música'),
+                                                        ('55555555-0000-0000-0000-000000000003','88888888-4444-4444-4444-121212121212','Arte');
+
+INSERT INTO institution_email_settings (tenant_id, receipt_email, fee_query_email) VALUES
+    ('88888888-4444-4444-4444-121212121212','administracion@onceunidos.com','tesoreria@onceunidos.com');
+
 
 CREATE TABLE IF NOT EXISTS student_siblings (
                                                 tenant_id VARCHAR(36) NOT NULL,
@@ -604,85 +637,3 @@ CREATE TABLE IF NOT EXISTS student_siblings (
     CONSTRAINT chk_student_siblings_order
     CHECK (student_id < sibling_id)
     );
-
-
-INSERT INTO tenants (
-    id, name, cue_code, education_level, slug, status,
-    direccion, phone, receipt_email, fee_query_email
-) VALUES (
-             '88888888-4444-4444-4444-121212121212', 'Jardín Once Unidos',
-             '0600123-4', 'JARDIN', 'jardin-once-unidos', 'ACTIVE',
-             'Ruperto Mazpero 2550, Mar del Plata', '+54 223 472-0000',
-             'administracion@onceunidos.com', 'tesoreria@onceunidos.com'
-         );
-
-INSERT INTO school_profiles (
-    tenant_id, name, academic_year, cutoff_date, cue, sector, levels,
-    legal_name, district, dipregep, shifts, address, city, phone, email
-) VALUES (
-             '88888888-4444-4444-4444-121212121212', 'Jardín Once Unidos',
-             2026, '2026-06-30', '0600123-4', 'Privado', 'Nivel Inicial',
-             'Asociación Civil Once Unidos', 'General Pueyrredón', '1425',
-             'Mañana y Tarde', 'Ruperto Mazpero 2550', 'Mar del Plata',
-             '+54 223 472-0000', 'contacto@onceunidos.edu.ar'
-         );
-
-INSERT INTO institution_staff (
-    id, tenant_id, first_name, last_name, email,
-    password, role, document_number, hire_date, status
-) VALUES (
-             '66666666-0000-0000-0000-000000000001',
-             '88888888-4444-4444-4444-121212121212',
-             'Director', 'EDUcore', 'director@educore.com',
-             'AUTH_USERS_MANAGED', 'DIRECTOR', NULL, '2026-03-01', 'ACTIVE'
-         );
-
-INSERT INTO auth_users (
-    id, tenant_id, email, password_hash, role,
-    enabled, must_change_password, tutor_id, staff_id
-) VALUES (
-             'b18ca367-da22-11f1-a30a-d85ed3de6a1e',
-             '88888888-4444-4444-4444-121212121212',
-             'director@educore.com',
-             '$2y$12$DO.Vae8tMBIYSxzSfl8aUOTs3KWPYzb/Xv8/SXJchdbwRXbgZhUI6',
-             'DIRECTOR', TRUE, TRUE, NULL,
-             '66666666-0000-0000-0000-000000000001'
-         );
-
-
-INSERT INTO institution_classrooms_config (id, tenant_id, name, minimum_age, shift) VALUES
-                                                                                        ('44444444-0000-0000-0000-000000000101','88888888-4444-4444-4444-121212121212','Maternal (1-2 años) (Mañana)',1,'MANANA'),
-                                                                                        ('44444444-0000-0000-0000-000000000102','88888888-4444-4444-4444-121212121212','Maternal (1-2 años) (Tarde)',1,'TARDE'),
-                                                                                        ('44444444-0000-0000-0000-000000000301','88888888-4444-4444-4444-121212121212','Primera sección (3 años) (Mañana)',3,'MANANA'),
-                                                                                        ('44444444-0000-0000-0000-000000000302','88888888-4444-4444-4444-121212121212','Primera sección (3 años) (Tarde)',3,'TARDE'),
-                                                                                        ('44444444-0000-0000-0000-000000000401','88888888-4444-4444-4444-121212121212','Segunda sección (4 años) (Mañana)',4,'MANANA'),
-                                                                                        ('44444444-0000-0000-0000-000000000402','88888888-4444-4444-4444-121212121212','Segunda sección (4 años) (Tarde)',4,'TARDE'),
-                                                                                        ('44444444-0000-0000-0000-000000000501','88888888-4444-4444-4444-121212121212','Tercera sección (5 años) (Mañana)',5,'MANANA'),
-                                                                                        ('44444444-0000-0000-0000-000000000502','88888888-4444-4444-4444-121212121212','Tercera sección (5 años) (Tarde)',5,'TARDE');
-
-INSERT INTO academic_subjects (id, tenant_id, name) VALUES
-                                                        ('55555555-0000-0000-0000-000000000001','88888888-4444-4444-4444-121212121212','Educación Física'),
-                                                        ('55555555-0000-0000-0000-000000000002','88888888-4444-4444-4444-121212121212','Música'),
-                                                        ('55555555-0000-0000-0000-000000000003','88888888-4444-4444-4444-121212121212','Arte');
-
-INSERT INTO institution_email_settings (tenant_id, receipt_email, fee_query_email) VALUES
-    ('88888888-4444-4444-4444-121212121212','administracion@onceunidos.com','tesoreria@onceunidos.com');
-
-
-SELECT
-    (SELECT COUNT(*) FROM information_schema.tables
-     WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE') AS tablas_creadas,
-    (SELECT COUNT(*) FROM tenants) AS instituciones,
-    (SELECT COUNT(*) FROM school_profiles) AS perfiles_escolares,
-    (SELECT COUNT(*) FROM institution_classrooms_config) AS aulas,
-    (SELECT COUNT(*) FROM academic_subjects) AS materias,
-    (SELECT COUNT(*) FROM institution_staff) AS personal,
-    (SELECT COUNT(*) FROM auth_users) AS usuarios_acceso;
-
-SELECT a.email, a.role, a.enabled, a.must_change_password,
-       s.first_name, s.last_name, s.status AS estado_personal,
-       t.name AS institucion
-FROM auth_users a
-         JOIN institution_staff s ON s.id = a.staff_id AND s.tenant_id = a.tenant_id
-         JOIN tenants t ON t.id = a.tenant_id
-WHERE a.email = 'director@educore.com';

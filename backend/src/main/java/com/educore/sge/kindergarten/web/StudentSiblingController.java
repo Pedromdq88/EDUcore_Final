@@ -1,6 +1,7 @@
 package com.educore.sge.kindergarten.web;
 
 import com.educore.sge.auth.RoleScopeService;
+import com.educore.sge.kindergarten.application.StudentTutorService;
 import com.educore.sge.kindergarten.infrastructure.entity.StudentJpaEntity;
 import com.educore.sge.kindergarten.infrastructure.repository.StudentJpaRepository;
 import org.springframework.http.HttpStatus;
@@ -19,11 +20,14 @@ public class StudentSiblingController {
     private final JdbcTemplate jdbc;
     private final StudentJpaRepository students;
     private final RoleScopeService scopes;
+    private final StudentTutorService studentTutors;
 
-    public StudentSiblingController(JdbcTemplate jdbc, StudentJpaRepository students, RoleScopeService scopes) {
+    public StudentSiblingController(JdbcTemplate jdbc, StudentJpaRepository students, RoleScopeService scopes,
+                                    StudentTutorService studentTutors) {
         this.jdbc = jdbc;
         this.students = students;
         this.scopes = scopes;
+        this.studentTutors = studentTutors;
     }
 
     public record Sibling(String id, String firstName, String lastName, String classroom) {}
@@ -82,29 +86,7 @@ public class StudentSiblingController {
     @Transactional
     public void confirm(@PathVariable String studentId, @PathVariable String siblingId,
                         @RequestHeader("X-Institution-Id") String tenantId) {
-        StudentJpaEntity student = findStudent(studentId, tenantId);
-        StudentJpaEntity sibling = findStudent(siblingId, tenantId);
-        if (student.getId().equals(sibling.getId())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Un alumno no puede vincularse consigo mismo");
-        }
-        if (!"ACTIVE".equals(String.valueOf(student.getStatus())) || !"ACTIVE".equals(String.valueOf(sibling.getStatus()))) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ambos alumnos deben estar activos");
-        }
-        Integer shared = jdbc.queryForObject("""
-            SELECT COUNT(*) FROM student_tutors a
-              JOIN student_tutors b ON a.tutor_id = b.tutor_id
-             WHERE a.student_id = ? AND b.student_id = ?
-            """, Integer.class, studentId, siblingId);
-        if (shared == null || shared == 0) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Los alumnos no comparten un tutor vinculado");
-        }
-        String first = studentId.compareTo(siblingId) < 0 ? studentId : siblingId;
-        String second = studentId.compareTo(siblingId) < 0 ? siblingId : studentId;
-        jdbc.update("""
-            INSERT INTO student_siblings(tenant_id, student_id, sibling_id)
-            VALUES (?, ?, ?)
-            ON DUPLICATE KEY UPDATE confirmed_at = confirmed_at
-            """, tenantId, first, second);
+        studentTutors.confirmSibling(tenantId, studentId, siblingId);
     }
 
     @PreAuthorize("hasAnyRole('DIRECTOR','ADMINISTRATIVE')")

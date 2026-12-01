@@ -1,6 +1,8 @@
 package com.educore.sge.auth;
 
 import com.educore.sge.institution.infrastructure.entity.TenantJpaEntity;
+import com.educore.sge.institution.infrastructure.entity.StaffJpaEntity;
+import com.educore.sge.institution.infrastructure.repository.StaffJpaRepository;
 import com.educore.sge.institution.infrastructure.repository.TenantJpaRepository;
 import com.educore.sge.shared.Rol;
 import com.educore.sge.shared.domain.EducationLevel;
@@ -11,6 +13,10 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -20,45 +26,59 @@ public class DirectorBootstrap implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(DirectorBootstrap.class);
     private final AuthUserRepository users;
     private final TenantJpaRepository tenants;
+    private final StaffJpaRepository staff;
     private final PasswordEncoder encoder;
+    private final TransactionTemplate transaction;
 
     @Value("${educore.bootstrap.director-email:}") private String email;
     @Value("${educore.bootstrap.director-password:}") private String password;
     @Value("${educore.bootstrap.tenant-id:}") private String tenantId;
     @Value("${educore.bootstrap.school-name:}") private String schoolName;
 
-    public DirectorBootstrap(AuthUserRepository users, TenantJpaRepository tenants, PasswordEncoder encoder) {
-        this.users = users; this.tenants = tenants; this.encoder = encoder;
+    public DirectorBootstrap(AuthUserRepository users, TenantJpaRepository tenants,
+                             StaffJpaRepository staff, PasswordEncoder encoder, PlatformTransactionManager transactionManager) {
+        this.users = users;
+        this.tenants = tenants;
+        this.staff = staff;
+        this.encoder = encoder;
+        this.transaction = new TransactionTemplate(transactionManager);
+        this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
-    @Override public void run(ApplicationArguments ignored) {
-        if (email.isBlank() && password.isBlank()) {
-            log.warn("Director aún no provisionado. Establecé EDUCORE_DIRECTOR_EMAIL y EDUCORE_DIRECTOR_PASSWORD en el entorno.");
-            return;
+    @Override
+    public void run(ApplicationArguments ignored) {
+        if (!email.isBlank() || !password.isBlank()) {
+            transaction.executeWithoutResult(status -> ensurePrincipal(selectInitialSchool(tenants.findInstitutionIds()), true));
         }
+        for (String schoolId : tenants.findInstitutionIds()) {
+            transaction.executeWithoutResult(status -> ensurePrincipal(schoolId, false));
+        }
+    }
+
+    private String selectInitialSchool(List<String> schoolIds) {
         if (email.isBlank() || password.length() < 12 || password.length() > 72) {
             throw new IllegalStateException("DIRECTOR: configurá correo y contraseña entre 12 y 72 caracteres; no se permiten credenciales vacías.");
         }
-        List<TenantJpaEntity> schools;
         if (!tenantId.isBlank()) {
-            schools = List.of(tenants.findById(tenantId).orElseThrow(() -> new IllegalStateException("Institución configurada para el director no existe: " + tenantId)));
-        } else {
-            schools = tenants.findAll();
-            if (schools.isEmpty() && !schoolName.isBlank()) {
-                TenantJpaEntity school = new TenantJpaEntity();
-                school.setId(UUID.randomUUID().toString());
-                school.setName(schoolName);
-                school.setEducationLevel(EducationLevel.JARDIN);
-                schools = List.of(tenants.save(school));
-                log.info("Institución inicial creada: {}", school.getName());
+            if (!schoolIds.contains(tenantId)) {
+                throw new IllegalStateException("Institución configurada para el director no existe: " + tenantId);
             }
-            if (schools.size() != 1) {
-                throw new IllegalStateException("Para provisionar un director se requiere exactamente una institución o EDUCORE_DIRECTOR_TENANT_ID.");
-            }
+            return tenantId;
         }
-        TenantJpaEntity school = schools.get(0);
+        if (schoolIds.size() == 1) return schoolIds.getFirst();
+        if (schoolIds.isEmpty() && !schoolName.isBlank()) {
+            TenantJpaEntity school = new TenantJpaEntity();
+            school.setId(UUID.randomUUID().toString());
+            school.setSlug(school.getId());
+            school.setName(schoolName);
+            school.setEducationLevel(EducationLevel.JARDIN);
+            return tenants.save(school).getId();
+        }
+        throw new IllegalStateException("Para provisionar un director se requiere exactamente una institución o EDUCORE_DIRECTOR_TENANT_ID.");
+    }
+
+    private void provisionInitialDirector(TenantJpaEntity school) {
         if (users.findByTenantIdAndEmailIgnoreCase(school.getId(), email.trim()).isPresent()) {
-            log.info("La cuenta de director ya está registrada para {} (sin modificar su contraseña).", school.getName());
-            return;
+            throw new IllegalStateException("El correo configurado para el director inicial ya está registrado en la escuela.");
         }
         AuthUser user = new AuthUser();
         user.id = UUID.randomUUID().toString();
@@ -66,7 +86,48 @@ public class DirectorBootstrap implements ApplicationRunner {
         user.passwordHash = encoder.encode(password);
         user.tenantId = school.getId();
         user.role = Rol.DIRECTOR;
+        linkStaff(user);
         users.save(user);
         log.info("Cuenta DIRECTOR creada para {} (correo: {}).", school.getName(), user.email);
+    }
+
+    private void ensurePrincipal(String schoolId, boolean canProvision) {
+        TenantJpaEntity school = tenants.lockById(schoolId).orElseThrow();
+        List<AuthUser> directors = users.findByTenantIdAndRoleAndEnabledTrueOrderById(schoolId, Rol.DIRECTOR);
+        if (directors.isEmpty()) {
+            if (canProvision) {
+                provisionInitialDirector(school);
+                return;
+            }
+            throw new IllegalStateException("La institución " + schoolId +
+                    " requiere un director activo. Configurá EDUCORE_DIRECTOR_EMAIL y EDUCORE_DIRECTOR_PASSWORD para el alta inicial.");
+        }
+        for (AuthUser director : directors) {
+            if (director.staffId == null) linkStaff(director);
+        }
+    }
+
+    private void linkStaff(AuthUser director) {
+        var existing = staff.findAllByTenantId(director.tenantId).stream()
+                .filter(person -> director.email.equalsIgnoreCase(person.getEmail())).findFirst();
+        if (existing.isPresent()) {
+            StaffJpaEntity person = existing.get();
+            if (person.getRole() != Rol.DIRECTOR || !"ACTIVE".equalsIgnoreCase(person.getStatus())
+                    || users.findByTenantIdAndStaffId(director.tenantId, person.getId()).isPresent()) {
+                throw new IllegalStateException("El correo del director ya está asociado a otro legajo en la institución " + director.tenantId);
+            }
+            director.staffId = person.getId();
+            return;
+        }
+        StaffJpaEntity person = new StaffJpaEntity();
+        person.setId(UUID.randomUUID().toString());
+        person.setTenantId(director.tenantId);
+        person.setFirstName("Director");
+        person.setLastName("Institucional");
+        person.setEmail(director.email);
+        person.setPassword("AUTH_USERS_MANAGED");
+        person.setRole(Rol.DIRECTOR);
+        person.setHireDate(LocalDate.now());
+        director.staffId = staff.save(person).getId();
     }
 }

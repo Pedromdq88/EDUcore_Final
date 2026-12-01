@@ -165,8 +165,18 @@ public class StudentJpaEntity extends BaseInstitutionEntity {
     @Column(name = "sibling_count")
     private Integer siblingCount;
 
-    @Column(name = "siblings_in_this_school")
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    @org.hibernate.annotations.Formula("""
+        (SELECT COUNT(*) FROM student_siblings link
+         JOIN students sibling ON sibling.id = CASE WHEN link.student_id = id THEN link.sibling_id ELSE link.student_id END
+         WHERE link.tenant_id = tenant_id AND sibling.tenant_id = tenant_id
+           AND (link.student_id = id OR link.sibling_id = id) AND sibling.status = 'ACTIVE')
+        """)
     private Integer siblingsInThisSchool;
+
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+    private List<String> siblingIds;
 
     @Column(name = "speaks_other_language_at_home")
     private Boolean speaksOtherLanguageAtHome;

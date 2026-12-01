@@ -1,16 +1,19 @@
 name: educore-sge-test
 
 services:
-  postgres:
-    image: postgres:18
+  mysql:
+    image: mysql:8.4
     environment:
-      POSTGRES_DB: educore_sge_test
-      POSTGRES_USER: educore_test
-      POSTGRES_PASSWORD: educore_test
+      MYSQL_DATABASE: educore_sge_test
+      MYSQL_USER: educore_test
+      MYSQL_PASSWORD: educore_test
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:3307:3306"
     tmpfs:
-      - /var/lib/postgresql
+      - /var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
       interval: 2s
       timeout: 3s
       retries: 15

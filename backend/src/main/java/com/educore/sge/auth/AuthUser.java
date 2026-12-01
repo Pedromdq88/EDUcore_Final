@@ -2,8 +2,10 @@ package com.educore.sge.auth;
 
 import com.educore.sge.shared.Rol;
 import jakarta.persistence.*;
+import org.hibernate.annotations.DynamicUpdate;
 
 @Entity
+@DynamicUpdate
 @Table(name = "auth_users", uniqueConstraints = @UniqueConstraint(name = "uk_auth_users_tenant_email", columnNames = {"tenant_id", "email"}))
 public class AuthUser {
     @Id @Column(length = 36, nullable = false) public String id;

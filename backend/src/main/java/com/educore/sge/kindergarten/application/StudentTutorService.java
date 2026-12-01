@@ -2,6 +2,7 @@ package com.educore.sge.kindergarten.application;
 
 import com.educore.sge.kindergarten.application.dto.TutorAssignmentRequest;
 import com.educore.sge.kindergarten.infrastructure.entity.StudentJpaEntity;
+import com.educore.sge.kindergarten.infrastructure.entity.StudentStatus;
 import com.educore.sge.kindergarten.infrastructure.entity.TutorJpaEntity;
 import com.educore.sge.kindergarten.infrastructure.repository.StudentJpaRepository;
 import com.educore.sge.kindergarten.infrastructure.repository.TutorJpaRepository;
@@ -24,6 +25,26 @@ public class StudentTutorService {
     public StudentTutorService(StudentJpaRepository studentRepository, TutorJpaRepository tutorRepository) {
         this.studentRepository = studentRepository;
         this.tutorRepository = tutorRepository;
+    }
+
+    @Transactional
+    public void confirmSibling(String tenantId, String studentId, String siblingId) {
+        if (studentId.equals(siblingId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Un alumno no puede vincularse consigo mismo");
+        }
+        String first = studentId.compareTo(siblingId) < 0 ? studentId : siblingId;
+        String second = first.equals(studentId) ? siblingId : studentId;
+        for (String id : List.of(first, second)) {
+            var student = studentRepository.lockStudent(tenantId, id)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Alumno no encontrado"));
+            if (student.getStatus() != StudentStatus.ACTIVE) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Ambos alumnos deben estar activos");
+            }
+        }
+        if (studentRepository.shareTutor(studentId, siblingId) == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Los alumnos no comparten un tutor vinculado");
+        }
+        studentRepository.confirmSiblingLink(tenantId, first, second);
     }
 
     @Transactional

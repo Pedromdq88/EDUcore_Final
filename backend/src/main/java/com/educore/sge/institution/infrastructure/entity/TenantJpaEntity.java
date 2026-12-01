@@ -22,6 +22,9 @@ public class TenantJpaEntity {
     @Column(name = "name", length = 150, nullable = false)
     private String name;
 
+    @Column(name = "slug", length = 255, nullable = false, unique = true)
+    private String slug;
+
     @Column(name = "cue_code", length = 50)
     private String cueCode;
 

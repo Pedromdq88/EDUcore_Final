@@ -2,6 +2,7 @@ package com.educore.sge.institution.web.staff;
 
 import com.educore.sge.institution.infrastructure.entity.StaffAssignmentJpaEntity;
 import com.educore.sge.auth.AuthService;
+import com.educore.sge.auth.StaffLeadership;
 import com.educore.sge.institution.infrastructure.entity.StaffJpaEntity;
 import com.educore.sge.institution.infrastructure.repository.PortfolioJpaRepository;
 import com.educore.sge.institution.infrastructure.repository.StaffJpaRepository;
@@ -26,21 +27,25 @@ public class StaffController {
     private final StaffHistoryRepository staffHistoryRepository;
     private final PortfolioJpaRepository portfolioRepository;
     private final AuthService authService;
+    private final StaffLeadership leadership;
 
     public StaffController(StaffJpaRepository staffRepository,
                            StaffHistoryRepository staffHistoryRepository,
-                           PortfolioJpaRepository portfolioRepository, AuthService authService) {
+                           PortfolioJpaRepository portfolioRepository, AuthService authService, StaffLeadership leadership) {
         this.staffRepository = staffRepository;
         this.staffHistoryRepository = staffHistoryRepository;
         this.portfolioRepository = portfolioRepository;
         this.authService = authService;
+        this.leadership = leadership;
     }
 
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
     @GetMapping
     public List<StaffJpaEntity> getAllStaff(
             @RequestHeader("X-Institution-Id") String institutionId) {
-        return staffRepository.findAllByTenantId(institutionId);
+        var context = leadership.read(institutionId);
+        return staffRepository.findAllByTenantId(institutionId).stream()
+                .map(staff -> leadership.decorate(context, staff)).toList();
     }
 
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
@@ -48,6 +53,10 @@ public class StaffController {
     public StaffJpaEntity getStaffById(
             @RequestHeader("X-Institution-Id") String institutionId,
             @PathVariable String id) {
+        return leadership.decorate(leadership.read(institutionId), findStaff(institutionId, id));
+    }
+
+    private StaffJpaEntity findStaff(String institutionId, String id) {
         StaffJpaEntity staff = staffRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Personal no encontrado"));
 
@@ -82,6 +91,8 @@ public class StaffController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Operación rechazada: No se especificó la institución escolar (X-Institution-Id)");
         }
+        var context = leadership.lock(institutionId);
+        leadership.requireDirectorPermission(context, null, staff.getRole());
 
         if (staff.getFirstName() == null || staff.getFirstName().isBlank() ||
             staff.getLastName() == null || staff.getLastName().isBlank()) {
@@ -95,15 +106,8 @@ public class StaffController {
         validateStaffDuplicates(institutionId, null, staff);
         staff.setId(UUID.randomUUID().toString());
 
-        if (staff.getRole() == com.educore.sge.shared.Rol.DIRECTOR &&
-            !org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
-                .getAuthorities().stream().anyMatch(a -> (a.getAuthority().equals("ROLE_DIRECTOR") || a.getAuthority().equals("ROLE_ADMINISTRATIVE"))))
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Solo Dirección o Administración puede crear una cuenta Directora.");
         staff.setTenantId(institutionId);
-
-        if (staff.getStatus() == null || staff.getStatus().isBlank()) {
-            staff.setStatus("ACTIVE");
-        }
+        staff.setStatus("ACTIVE");
         if (staff.getPassword() == null || staff.getPassword().isBlank()) {
             staff.setPassword("DISABLED_" + UUID.randomUUID());
         }
@@ -119,6 +123,7 @@ public class StaffController {
         }
 
         StaffJpaEntity saved = staffRepository.save(staff);
+        leadership.preservePrincipalBeforeAddingDirector(context, saved.getRole());
         authService.provisionStaffAccount(saved);
         return saved;
     }
@@ -131,12 +136,9 @@ public class StaffController {
             @PathVariable String id,
             @RequestBody StaffJpaEntity updated) {
 
-        StaffJpaEntity existing = staffRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Personal no encontrado"));
-
-        if (!institutionId.equals(existing.getTenantId())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes permiso sobre personal de otra institución.");
-        }
+        var context = leadership.lock(institutionId);
+        StaffJpaEntity existing = findStaff(institutionId, id);
+        leadership.requireRoleChange(context, existing, updated.getRole());
 
         if (updated.getFirstName() == null || updated.getFirstName().isBlank() ||
             updated.getLastName() == null || updated.getLastName().isBlank()) {
@@ -148,10 +150,6 @@ public class StaffController {
         existing.setFirstName(updated.getFirstName());
         existing.setLastName(updated.getLastName());
         existing.setEmail(updated.getEmail());
-        if (updated.getRole() == com.educore.sge.shared.Rol.DIRECTOR &&
-            !org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()
-                .getAuthorities().stream().anyMatch(a -> (a.getAuthority().equals("ROLE_DIRECTOR") || a.getAuthority().equals("ROLE_ADMINISTRATIVE"))))
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Solo Dirección o Administración puede asignar el rol Director.");
         existing.setRole(updated.getRole());
         existing.setClassroom(updated.getClassroom());
 
@@ -175,6 +173,7 @@ public class StaffController {
         }
 
         StaffJpaEntity saved = staffRepository.save(existing);
+        leadership.preservePrincipalBeforeAddingDirector(context, saved.getRole());
         authService.provisionStaffAccount(saved);
         return saved;
     }
@@ -183,12 +182,25 @@ public class StaffController {
     @PreAuthorize("hasAnyRole('DIRECTOR','ADMINISTRATIVE')")
     @PostMapping("/{id}/activate-account")
     public java.util.Map<String,String> activateAccount(@RequestHeader("X-Institution-Id") String tenantId,@PathVariable String id){
-        StaffJpaEntity staff=staffRepository.findById(id).filter(s -> tenantId.equals(s.getTenantId()))
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"Personal no encontrado"));
+        var context = leadership.lock(tenantId);
+        StaffJpaEntity staff = findStaff(tenantId, id);
+        leadership.requireRoleChange(context, staff, staff.getRole());
         if(!"ACTIVE".equalsIgnoreCase(staff.getStatus()))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"El personal está dado de baja.");
         boolean created=authService.provisionStaffAccount(staff);
         return java.util.Map.of("status",created?"CREATED":"EXISTS","email",staff.getEmail());
+    }
+
+    public record TransferConfirmation(String expectedEmail, String confirmation) {}
+
+    @Transactional
+    @PreAuthorize("hasRole('DIRECTOR')")
+    @PostMapping("/{id}/principal-director")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void transferDirectorship(@RequestHeader("X-Institution-Id") String institutionId,
+                                     @PathVariable String id, @RequestBody TransferConfirmation confirmation) {
+        var context = leadership.lock(institutionId);
+        leadership.transfer(context, findStaff(institutionId, id), confirmation.expectedEmail(), confirmation.confirmation());
     }
 
     @Transactional
@@ -198,12 +210,9 @@ public class StaffController {
             @RequestHeader("X-Institution-Id") String institutionId,
             @PathVariable String id) {
 
-        StaffJpaEntity staff = staffRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Personal no encontrado"));
-
-        if (!institutionId.equals(staff.getTenantId())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes permiso sobre personal de otra institución.");
-        }
+        var context = leadership.lock(institutionId);
+        StaffJpaEntity staff = findStaff(institutionId, id);
+        leadership.requireDeactivation(context, staff);
 
         // 1. Guardar en la tabla histórica
         StaffHistoryJpaEntity historico = new StaffHistoryJpaEntity(

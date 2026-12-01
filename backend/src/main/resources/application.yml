@@ -6,12 +6,9 @@ spring:
 
   datasource:
     url: jdbc:mysql://localhost:3306/educore_sge?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
-    username: root
-    password: Root
+    username: ${EDUCORE_DB_USER:root}
+    password: ${EDUCORE_DB_PASSWORD:}
     driver-class-name: com.mysql.cj.jdbc.Driver
-
-  config:
-    import: "optional:file:./.env[.properties]"
 
   jpa:
     hibernate:
@@ -22,9 +19,8 @@ spring:
         dialect: org.hibernate.dialect.MySQLDialect
         enable_lazy_load_no_trans: true
 
-flyway:
-  enabled: true
-  baseline-on-migrate: true
+  flyway:
+    enabled: true
 
 management:
   endpoints:

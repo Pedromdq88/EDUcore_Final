@@ -13,6 +13,7 @@ import java.util.List;
 
 /** Solo un token emitido por /auth/login puede establecer la identidad y el rol. */
 public class SessionAuthFilter extends OncePerRequestFilter {
+    record SessionIdentity(String accountId, String tenantId) {}
     private final AuthService auth;
     public SessionAuthFilter(AuthService auth) { this.auth = auth; }
     @Override
@@ -35,7 +36,7 @@ public class SessionAuthFilter extends OncePerRequestFilter {
             account.ifPresent(u -> {
                 var authentication = new UsernamePasswordAuthenticationToken(u.email, null,
                     List.of(new SimpleGrantedAuthority("ROLE_" + u.role.name())));
-                authentication.setDetails(u.tenantId);
+                authentication.setDetails(new SessionIdentity(u.id, u.tenantId));
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             });
         }

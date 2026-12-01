@@ -29,7 +29,7 @@ public class StaffAssignmentJpaEntity extends BaseInstitutionEntity {
     @Column(name = "classroom",nullable = false,length = 100)
     private String classroom;
 
-    @Column(name = "is_classroomTeacher",nullable = false)
+    @Column(name = "is_classroomteacher", nullable = false)
     private Boolean isClassroomTeacher = false;
 
     @Enumerated(EnumType.STRING)

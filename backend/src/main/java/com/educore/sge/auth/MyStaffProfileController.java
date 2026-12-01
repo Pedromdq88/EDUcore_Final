@@ -68,15 +68,20 @@ public class MyStaffProfileController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Datos personales incompletos");
         }
         var person = currentStaff(authentication, tenantId);
-        String firstName = RecordValidation.requiredText(data.firstName(), "Nombre", 100);
-        String lastName = RecordValidation.requiredText(data.lastName(), "Apellido", 100);
-        if (firstName.length() < 2 || lastName.length() < 2) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nombre y apellido deben tener al menos 2 caracteres");
+        String firstName = RecordValidation.requiredText(data.firstName(), "Nombre", 20);
+        String lastName = RecordValidation.requiredText(data.lastName(), "Apellido", 20);
+        if (firstName.length() < 2 || lastName.length() < 2 ||
+                !firstName.matches("^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+(?:[ '-][A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)*$") ||
+                !lastName.matches("^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+(?:[ '-][A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)*$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nombre y apellido deben tener de 2 a 20 caracteres, sin números");
         }
         String phone = RecordValidation.optionalPhone(data.phone(), "personal");
         String dni = data.documentNumber() == null ? "" : data.documentNumber().trim();
         if (!dni.isEmpty()) {
-            dni = RecordValidation.requiredDni(dni, "personal");
+            if (!dni.matches("[0-9]{6,8}")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El DNI debe contener entre 6 y 8 números, sin puntos ni letras.");
+            }
             for (var other : staff.findAllByTenantId(tenantId)) {
                 if (!person.getId().equals(other.getId()) &&
                     dni.equals(RecordValidation.comparableDni(other.getDocumentNumber()))) {

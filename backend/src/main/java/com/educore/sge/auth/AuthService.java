@@ -152,17 +152,21 @@ public class AuthService {
     /** La edición del correo del tutor no debe crear una cuenta nueva ni perder sus permisos. */
     @Transactional
     public void syncTutorEmail(TutorJpaEntity tutor) {
-        users.findByTenantIdAndTutorId(tutor.getTenantId(), tutor.getId()).ifPresent(user -> {
-            String email = tutor.getEmail() == null ? "" : tutor.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
-            if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Correo de tutor inválido.");
-            }
-            users.findByTenantIdAndEmailIgnoreCase(tutor.getTenantId(), email).ifPresent(other -> {
-                if (!other.id.equals(user.id)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Este correo ya pertenece a otra cuenta.");
-            });
-            user.email = email;
-            users.save(user);
-        });
+        var linked = users.findByTenantIdAndTutorId(tutor.getTenantId(), tutor.getId()).orElse(null);
+        String email = tutor.getEmail() == null ? "" : tutor.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        if (linked == null && email.isEmpty()) return;
+        if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Correo de tutor inválido.");
+        }
+        var existing = users.findByTenantIdAndEmailIgnoreCase(tutor.getTenantId(), email).orElse(null);
+        if (existing != null && (linked == null || !existing.id.equals(linked.id))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Este correo ya pertenece a otra cuenta.");
+        }
+        if (linked != null && !email.equals(linked.email)) {
+            linked.email = email;
+            users.save(linked);
+            revokeSessions(linked.id);
+        }
     }
 
     @Transactional
@@ -189,11 +193,14 @@ public class AuthService {
         if (linked != null) {
             if (byEmail != null && !linked.id.equals(byEmail.id))
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"El correo ya pertenece a otra cuenta.");
-            linked.email = email;
-            linked.role = staff.getRole();
-            linked.enabled = "ACTIVE".equalsIgnoreCase(staff.getStatus());
-            users.save(linked);
-            revokeSessions(linked.id); // Role/email change takes effect immediately.
+            boolean enabled = "ACTIVE".equalsIgnoreCase(staff.getStatus());
+            if (!email.equals(linked.email) || linked.role != staff.getRole() || linked.enabled != enabled) {
+                linked.email = email;
+                linked.role = staff.getRole();
+                linked.enabled = enabled;
+                users.save(linked);
+                revokeSessions(linked.id);
+            }
             return false;
         }
         if (byEmail != null) {

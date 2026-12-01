@@ -97,6 +97,7 @@ public class StudentController {
     public record StudentSummary(String id, String firstName, String lastName, String classroom, Integer academicYear) {}
 
     private void validateStudentIdentityAndContact(StudentJpaEntity student) {
+        com.educore.sge.kindergarten.application.StudentOptionalValidation.validate(student);
         // Los registros con documentación física deben llevar únicamente dígitos.
         // La condición "sin DNI" / "en trámite" se maneja sin inventar números.
         if (student.getDniStatus() == null ||
@@ -161,6 +162,12 @@ public class StudentController {
             tutores.add(tutor);
         }
         student.setTutors(tutores);
+        List<String> siblingIds = student.getSiblingIds() == null ? List.of() : student.getSiblingIds();
+        if (siblingIds.stream().anyMatch(id -> id == null || id.isBlank())
+                || new java.util.HashSet<>(siblingIds).size() != siblingIds.size()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Seleccioná hermanos válidos y sin repetir.");
+        }
+        student.setSiblingsInThisSchool(siblingIds.size());
         validateStudentIdentityAndContact(student);
         validateStudentDuplicates(institutionId, null, student);
         student.setId(UUID.randomUUID().toString());
@@ -182,6 +189,10 @@ public class StudentController {
         StudentJpaEntity saved = repository.saveAndFlush(student);
         // Primer tutor elegido por el usuario es principal desde el alta atómica.
         studentTutorService.setPrimaryTutor(saved.getId(), tutores.get(0).getId());
+        for (String siblingId : siblingIds.stream().sorted().toList()) {
+            studentTutorService.confirmSibling(institutionId, saved.getId(), siblingId);
+        }
+        saved.setSiblingsInThisSchool(siblingIds.size());
         return saved;
     }
 
@@ -337,7 +348,6 @@ public class StudentController {
         existing.setIndigenousLanguage(updatedStudent.getIndigenousLanguage());
         existing.setOtherLanguage(updatedStudent.getOtherLanguage());
         existing.setSiblingCount(updatedStudent.getSiblingCount());
-        existing.setSiblingsInThisSchool(updatedStudent.getSiblingsInThisSchool());
         existing.setReceivesAuh(updatedStudent.getReceivesAuh());
         existing.setBelongsToNativePeople(updatedStudent.getBelongsToNativePeople());
         existing.setTransportationMethods(updatedStudent.getTransportationMethods());

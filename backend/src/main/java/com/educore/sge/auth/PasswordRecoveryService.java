@@ -75,7 +75,8 @@ public class PasswordRecoveryService {
             if (!lastRequest.replace(key, previous, now)) return new Message(GENERIC_MESSAGE);
         }
         var account = users.findByTenantIdAndEmailIgnoreCase(tenantId, email).orElse(null);
-        if (account == null || !account.enabled) return new Message(GENERIC_MESSAGE);
+        if (account == null || !account.enabled || account.role == com.educore.sge.shared.Rol.STUDENT)
+            return new Message(GENERIC_MESSAGE);
         // The seeded local Director is not a verified mailbox. Never email admin reset codes
         // to this illustrative address, which might belong to someone outside the school.
         if ("b18ca367-da22-11f1-a30a-d85ed3de6a1e".equals(account.id) &&
@@ -115,7 +116,7 @@ public class PasswordRecoveryService {
         String tenant = input.institutionId().trim();
         String email = input.email().trim().toLowerCase(Locale.ROOT);
         var account = users.findByTenantIdAndEmailIgnoreCase(tenant, email)
-                .filter(u -> u.enabled).orElse(null);
+                .filter(u -> u.enabled && u.role != com.educore.sge.shared.Rol.STUDENT).orElse(null);
         if (account == null) return new VerifyResult(false, rejected);
 
         PasswordResetToken token = codes.lockByUserId(account.id).orElse(null);
@@ -146,7 +147,8 @@ public class PasswordRecoveryService {
         String tenant = input.institutionId().trim();
         String email = input.email().trim();
         AuthUser user = users.findByTenantIdAndEmailIgnoreCase(tenant, email)
-                .filter(u -> u.enabled).orElseThrow(PasswordRecoveryService::invalidCode);
+                .filter(u -> u.enabled && u.role != com.educore.sge.shared.Rol.STUDENT)
+                .orElseThrow(PasswordRecoveryService::invalidCode);
         PasswordResetToken reset = codes.lockByUserId(user.id)
                 .orElseThrow(PasswordRecoveryService::invalidCode);
         if (reset.expiresAt.isBefore(Instant.now()) || reset.attemptCount >= MAX_ATTEMPTS) {

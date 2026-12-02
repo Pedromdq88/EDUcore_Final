@@ -26,6 +26,99 @@ servicio configura el usuario `root`.
 En el repositorio Angular ejecutá `npm ci` y `npm start`. El proxy local
 deriva las llamadas de la API a Spring en el puerto 8080.
 
+## Alta de Primaria o Secundaria
+
+Cada nivel se registra como una institución independiente y usa los mismos
+módulos de gestión que Jardín. Para darla de alta, configurá temporalmente
+`EDUCORE_BOOTSTRAP_SCHOOL_NAME`, `EDUCORE_BOOTSTRAP_SCHOOL_SLUG` y
+`EDUCORE_BOOTSTRAP_EDUCATION_LEVEL` (`PRIMARIA` o `SECUNDARIA`) junto con el
+correo y la contraseña del primer director. Dejá sin configurar
+`EDUCORE_DIRECTOR_TENANT_ID` para esta operación. El slug identifica a la
+institución y repetir el arranque con el mismo slug conserva su director.
+Quitá las variables de alta temporal una vez creada la institución.
+
+Al iniciar sesión, elegí la institución correspondiente. En **Aulas y
+horarios**, el botón de aulas predeterminadas propone seis grados para Primaria
+o seis años para Secundaria, con turno mañana y tarde. Las edades iniciales son
+configurables en el gestor de aulas.
+
+## Espacios de aula
+
+En Primaria y Secundaria, desde **Personal**, asigná a un docente un aula, su turno y una materia del
+Gestor de materias. El espacio aparece en el menú **Espacios de aula** para
+el ciclo vigente. Los docentes asignados pueden crear carpetas y subcarpetas
+y publicar tareas, avisos y materiales con texto, un enlace y un adjunto
+de hasta 5 MB.
+
+Las tareas pueden tener una fecha límite a las 23:59, hora argentina. El
+estado indica si la tarea está pendiente, no entregada, entregada o
+entregada fuera de tiempo. El alumno puede enviar texto o un archivo y
+reemplazar su entrega hasta la corrección. El docente puede dejar un
+comentario, una nota de 0 a 10, o ambos. Cada tutor ve las entregas y
+correcciones de los alumnos que tiene vinculados.
+
+Jardín usa **Comunicados** para los avisos por aula.
+
+Los espacios requieren las migraciones V6 a V8, según las que ya tenga
+aplicadas la instalación. Si Flyway está deshabilitado, aplicá las
+migraciones pendientes en orden antes de habilitar el campus. Los avisos
+y tareas que ya existían aparecen en el inicio de su materia.
+
+## Cuentas de alumnos
+
+En Primaria y Secundaria, el alta de matrícula deja una cuenta pendiente.
+El tutor principal entra a **Mis estudiantes → Cuenta del alumno** y pide
+un código para su correo. Con ese código, el alumno elige su contraseña.
+En el inicio de sesión, el alumno elige **Ingresar como alumno con DNI**.
+La recuperación usa el mismo circuito del tutor principal. Desde **Mi
+cuenta**, el alumno puede verificar un correo personal opcional.
+
+Este flujo usa el servicio de verificación por Gmail y la migración aditiva
+`V7__student_accounts.sql`. Las instalaciones locales con Flyway deshabilitado
+requieren aplicar V7 mediante su procedimiento de actualización del esquema.
+
+## Calendario y asistencia
+
+En Primaria y Secundaria, cargá los horarios con una materia y un docente
+asignados al curso. Desde la semana se puede suspender una clase o cambiar
+su hora para una fecha específica. La vista también muestra eventos
+escolares y fechas de entrega del campus.
+
+**Asistencia** admite presente, media falta y falta completa. El límite y
+el cómputo de faltas justificadas se configuran por institución y ciclo.
+Dirección y Preceptoría pueden registrar y corregir la lista. Dirección
+configura la regla. Administración consulta el registro de la escuela,
+los docentes ven sus cursos, y cada alumno y tutor ve los registros que le
+corresponden.
+
+Para probarlo, usá un esquema aislado con la migración
+`V9__academic_calendar_and_attendance.sql` y sus migraciones anteriores.
+
+## Datos de ejemplo
+
+Las instalaciones nuevas con Flyway usan `B1__schema_without_examples.sql` y
+las migraciones siguientes. La migración `V1__schema.sql` se conserva para
+validar las instalaciones que ya la aplicaron.
+
+El archivo `backend/ejemplos-mysql/educore_ejemplos.sql` crea un esquema separado con Jardín,
+Primario y Secundario Once Unidos, sus cuentas y muestras de los módulos.
+Para iniciar el backend contra ese esquema cargado manualmente, usá un
+perfil con Flyway desactivado y configurá `SPRING_DATASOURCE_URL` con el
+esquema `educore_ejemplos`.
+
+## Notas y boletín
+
+En Primaria y Secundaria, Dirección o Administración crean los períodos.
+Los docentes eligen curso, turno y materia asignada. Pueden registrar
+evaluaciones con notas de 0 a 10 o incorporar tareas de Espacios de aula.
+Las notas pendientes quedan fuera del promedio simple.
+
+Dirección y Administración pueden publicar el boletín individual o el
+curso completo. La publicación guarda las notas y observaciones de ese
+momento en una versión consultable por el alumno y sus tutores vinculados.
+Preceptoría consulta el avance por materia. El módulo usa la migración
+`V10__gradebook_and_report_cards.sql`.
+
 ## Traspaso de dirección principal
 
 Desde **Personal**, abrí la ficha de otro director activo como director

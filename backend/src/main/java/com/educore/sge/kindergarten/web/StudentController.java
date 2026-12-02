@@ -5,6 +5,7 @@ import com.educore.sge.institution.infrastructure.domain.ClassroomShift;
 import com.educore.sge.kindergarten.application.StudentTutorService;
 import com.educore.sge.kindergarten.application.dto.TutorAssignmentRequest;
 import com.educore.sge.kindergarten.infrastructure.entity.StudentJpaEntity;
+import com.educore.sge.kindergarten.infrastructure.entity.StudentStatus;
 import com.educore.sge.kindergarten.infrastructure.repository.StudentJpaRepository;
 import com.educore.sge.kindergarten.infrastructure.repository.TutorJpaRepository;
 import com.educore.sge.kindergarten.infrastructure.entity.TutorJpaEntity;
@@ -172,6 +173,9 @@ public class StudentController {
         validateStudentDuplicates(institutionId, null, student);
         student.setId(UUID.randomUUID().toString());
         student.setTenantId(institutionId);
+        if (student.getStatus() == null) {
+            student.setStatus(StudentStatus.ACTIVE);
+        }
 
         if (student.getAcademicYear() == null) {
             student.setAcademicYear(classroomAssignmentService.eligibleClassrooms(
@@ -189,6 +193,7 @@ public class StudentController {
         StudentJpaEntity saved = repository.saveAndFlush(student);
         // Primer tutor elegido por el usuario es principal desde el alta atómica.
         studentTutorService.setPrimaryTutor(saved.getId(), tutores.get(0).getId());
+        repository.createPendingAccount(institutionId, saved.getId());
         for (String siblingId : siblingIds.stream().sorted().toList()) {
             studentTutorService.confirmSibling(institutionId, saved.getId(), siblingId);
         }

@@ -66,9 +66,13 @@ public class AuthService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Institución, correo y contraseña son obligatorios.");
         }
         AuthUser user = users.findByTenantIdAndEmailIgnoreCase(tenantId, email.trim()).orElse(null);
-        if (user == null || !user.enabled || !passwords.matches(password, user.passwordHash)) {
+        if (user == null || !user.enabled || user.role == Rol.STUDENT || !passwords.matches(password, user.passwordHash)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Credenciales incorrectas.");
         }
+        return issueSession(user);
+    }
+
+    LoginResult issueSession(AuthUser user) {
         byte[] random = new byte[32]; secureRandom.nextBytes(random);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
         AuthSession session = new AuthSession();
@@ -87,7 +91,8 @@ public class AuthService {
         return sessions.findById(hashToken(token))
             .filter(s -> s.expiresAt.isAfter(Instant.now()) && tenantId.equals(s.tenantId))
             .flatMap(s -> users.findById(s.userId))
-            .filter(u -> u.enabled && tenantId.equals(u.tenantId));
+            .filter(u -> u.enabled && tenantId.equals(u.tenantId))
+            .filter(u -> u.role != Rol.STUDENT || users.eligibleStudentId(tenantId, u.id).isPresent());
     }
 
     @Transactional
@@ -186,7 +191,8 @@ public class AuthService {
         String dni = staff.getDocumentNumber() == null ? "" : staff.getDocumentNumber().replaceAll("[^0-9]", "");
         if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"El personal necesita un correo válido para ingresar.");
-        if (staff.getRole() == null || staff.getRole() == Rol.TUTOR || staff.getRole() == Rol.OWNER)
+        if (staff.getRole() == null || staff.getRole() == Rol.TUTOR || staff.getRole() == Rol.OWNER
+                || staff.getRole() == Rol.STUDENT)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Rol de personal no válido.");
         AuthUser linked = users.findByTenantIdAndStaffId(tenant, staff.getId()).orElse(null);
         AuthUser byEmail = users.findByTenantIdAndEmailIgnoreCase(tenant, email).orElse(null);
@@ -238,7 +244,7 @@ public class AuthService {
         });
     }
 
-    private void revokeSessions(String userId) {
+    void revokeSessions(String userId) {
         sessions.deleteAll(sessions.findAll().stream().filter(s -> s.userId.equals(userId)).toList());
     }
 

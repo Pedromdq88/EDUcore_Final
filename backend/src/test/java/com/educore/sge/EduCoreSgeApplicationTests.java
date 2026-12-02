@@ -3,42 +3,64 @@ package com.educore.sge;
 import com.educore.sge.auth.AuthService;
 import com.educore.sge.auth.AuthUser;
 import com.educore.sge.auth.AuthUserRepository;
+import com.educore.sge.auth.DirectorBootstrap;
+import com.educore.sge.auth.mail.GmailApiSender;
 import com.educore.sge.institution.infrastructure.entity.TenantJpaEntity;
 import com.educore.sge.institution.infrastructure.repository.TenantJpaRepository;
+import com.educore.sge.institution.infrastructure.repository.StaffJpaRepository;
 import com.educore.sge.kindergarten.infrastructure.repository.StudentJpaRepository;
+import jakarta.persistence.EntityManager;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import com.educore.sge.shared.Rol;
+import com.educore.sge.shared.domain.EducationLevel;
 import com.educore.sge.shared.exception.ApiErrorAdvice;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpMethod;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.util.UUID;
 import java.util.Locale;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ActiveProfiles("test")
@@ -46,6 +68,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK, properties = {
         "educore.bootstrap.director-email=director-test@example.invalid",
         "educore.bootstrap.director-password=integration-test-only",
+        "educore.bootstrap.school-name=Escuela base de integración",
         "educore.directorship.directory=target/test-directorship"
 })
 class EduCoreSgeApplicationTests {
@@ -58,14 +81,459 @@ class EduCoreSgeApplicationTests {
     @Autowired private WebApplicationContext web;
     @Autowired private TenantJpaRepository tenants;
     @Autowired private AuthUserRepository users;
+    @Autowired private StaffJpaRepository staff;
     @Autowired private AuthService auth;
     @Autowired private PasswordEncoder passwords;
     @Autowired private StudentJpaRepository students;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private EntityManager entityManager;
     @Autowired private PlatformTransactionManager transactions;
+    @MockitoBean private GmailApiSender gmail;
 
     @Test
     void contextLoads() {
+    }
+
+    @ParameterizedTest
+    @CsvSource({"PRIMARIA,1° Grado,6", "SECUNDARIA,1° Año,12"})
+    @Transactional
+    void newSchoolUsesTheSharedSchoolManagementRoutes(EducationLevel level, String firstClassroom, int age)
+            throws Exception {
+        var bootstrap = new DirectorBootstrap(users, tenants, staff, passwords, transactions);
+        String slug = "test-" + UUID.randomUUID();
+        ReflectionTestUtils.setField(bootstrap, "email", PRINCIPAL_EMAIL);
+        ReflectionTestUtils.setField(bootstrap, "password", PASSWORD);
+        ReflectionTestUtils.setField(bootstrap, "tenantId", "");
+        ReflectionTestUtils.setField(bootstrap, "schoolName", "Escuela de prueba");
+        ReflectionTestUtils.setField(bootstrap, "schoolSlug", slug);
+        ReflectionTestUtils.setField(bootstrap, "educationLevel", level);
+        bootstrap.run(null);
+        bootstrap.run(null);
+        var school = tenants.findBySlug(slug).orElseThrow();
+        assertEquals(level, school.getEducationLevel());
+        assertEquals(1, users.findByTenantIdAndRoleAndEnabledTrueOrderById(school.getId(), Rol.DIRECTOR).size());
+
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(web).apply(springSecurity()).build();
+        String token = auth.login(school.getId(), PRINCIPAL_EMAIL, PASSWORD).token();
+        mvc.perform(as(get(STAFF), school.getId(), token)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].principalDirector").value(true));
+        mvc.perform(as(post("/api/v1/classrooms-config/defaults"), school.getId(), token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(12))
+                .andExpect(jsonPath("$[0].name").value(firstClassroom + " (Mañana)"))
+                .andExpect(jsonPath("$[0].minimumAge").value(age));
+        String tenant = school.getId();
+        entityManager.flush();
+        String subjectId = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO academic_subjects(id, tenant_id, name) VALUES (?, ?, 'Matemática')", subjectId, tenant);
+        String roomName = firstClassroom + " (Mañana)";
+        String roomId = jdbc.queryForObject("SELECT id FROM institution_classrooms_config WHERE tenant_id=? AND name=?",
+                String.class, tenant, roomName);
+        String teacherEmail = "docente@example.invalid";
+        String teacherId = createStaff(mvc, tenant, token, teacherEmail, "TEACHER", "30111300");
+        String teacherToken = activateTestLogin(tenant, teacherEmail, "30111300");
+        entityManager.flush();
+        String spaces = "/api/v1/classroom-spaces";
+        mvc.perform(as(get(spaces), tenant, teacherToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        jdbc.update("""
+                INSERT INTO staff_assignments(id, staff_id, tenant_id, subject, classroom, shift)
+                VALUES (?, ?, ?, 'Matemática', ?, 'MANANA')
+                """, UUID.randomUUID().toString(), teacherId, tenant, roomName);
+        mvc.perform(as(get(spaces), tenant, teacherToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].subjectId").value(subjectId))
+                .andExpect(jsonPath("$[0].canPublish").value(true));
+        String currentSpaces = spaces + "/" + LocalDate.now().getYear();
+        String posts = currentSpaces + "/" + roomId + "/" + subjectId + "/posts";
+        String notice = """
+                {"kind":"NOTICE","title":"Aviso","body":"Material para la próxima clase"}
+                """;
+        mvc.perform(as(json(post(posts), notice), tenant, token)).andExpect(status().isForbidden());
+        mvc.perform(as(json(post(currentSpaces + "/otra-aula/" + subjectId + "/posts"), notice), tenant, teacherToken))
+                .andExpect(status().isNotFound());
+        mvc.perform(as(json(post(posts), """
+                {"kind":"TASK","title":"Ejercicios","body":"Resolver los ejercicios","dueDate":"2099-01-01"}
+                """), tenant, teacherToken)).andExpect(status().isCreated());
+        mvc.perform(as(json(post(posts), notice), tenant, teacherToken)).andExpect(status().isCreated());
+        mvc.perform(as(get(posts), tenant, teacherToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+        mvc.perform(as(post("/api/v1/classrooms-config/defaults"), school.getId(), token))
+                .andExpect(status().isConflict());
+
+        int year = LocalDate.now().getYear();
+        String birth = LocalDate.of(year - age, 3, 1).toString();
+        verifyStudentAccount(mvc, tenant, token, teacherToken, teacherId, roomId, subjectId, year, birth, roomName, posts);
+        mvc.perform(as(get("/api/v1/students/classroom-options")
+                .param("birthDate", birth).param("academicYear", String.valueOf(year))
+                .param("shift", "MANANA"), school.getId(), token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.options[0].name").value(firstClassroom + " (Mañana)"));
+        for (String path : new String[]{"/api/v1/students", "/api/v1/calendar/events", "/api/v1/announcements"}) {
+            mvc.perform(as(get(path), school.getId(), token)).andExpect(status().isOk());
+        }
+        tenants.findById(tenant).orElseThrow().setEducationLevel(EducationLevel.JARDIN);
+        entityManager.flush();
+        mvc.perform(as(get(spaces), tenant, teacherToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(as(get(posts), tenant, teacherToken)).andExpect(status().isNotFound());
+        mvc.perform(as(get(posts.replace("/posts", "/board")), tenant, teacherToken)).andExpect(status().isNotFound());
+        mvc.perform(as(json(post(posts), notice), tenant, teacherToken)).andExpect(status().isNotFound());
+        mvc.perform(as(get("/api/v1/announcements"), tenant, teacherToken)).andExpect(status().isOk());
+    }
+
+    private void verifyStudentAccount(MockMvc mvc, String tenant, String directorToken, String teacherToken,
+                                      String teacherId, String roomId, String subjectId, int year,
+                                      String birth, String roomName, String posts) throws Exception {
+        String tutorId = UUID.randomUUID().toString();
+        String email = "tutor-test@example.invalid";
+        jdbc.update("""
+                INSERT INTO tutors(id, tenant_id, first_name, last_name, document_number, relationship, email)
+                VALUES (?, ?, 'María', 'Prueba', '30111301', 'MADRE', ?)
+                """, tutorId, tenant, email);
+        var tutor = new AuthUser();
+        tutor.id = UUID.randomUUID().toString();
+        tutor.tenantId = tenant;
+        tutor.email = email;
+        tutor.role = Rol.TUTOR;
+        tutor.tutorId = tutorId;
+        tutor.passwordHash = passwords.encode(PASSWORD);
+        users.saveAndFlush(tutor);
+        mvc.perform(as(json(post("/api/v1/students"), """
+                {"firstName":"Ana","lastName":"Prueba","documentNumber":"89121300",
+                 "birthDate":"%s","academicYear":%d,"classroom":"%s","studentShift":"MANANA",
+                 "tutors":[{"id":"%s"}]}
+                """.formatted(birth, year, roomName, tutorId)), tenant, directorToken)).andExpect(status().isOk());
+        String studentId = jdbc.queryForObject("SELECT student_id FROM student_accounts WHERE tenant_id=?",
+                String.class, tenant);
+        String tutorToken = auth.login(tenant, email, PASSWORD).token();
+        String endpoint = "/api/v1/auth/student-account";
+        String linked = endpoint + "/linked/" + studentId;
+        mvc.perform(as(get(linked), tenant, tutorToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.activated").value(false))
+                .andExpect(jsonPath("$.eligible").value(true));
+        String login = """
+                {"institutionId":"%s","dni":"89121300","password":"%s"}
+                """.formatted(tenant, PASSWORD);
+        mvc.perform(json(post(endpoint + "/login"), login)).andExpect(status().isUnauthorized());
+
+        AtomicReference<String> code = new AtomicReference<>();
+        when(gmail.isReady()).thenReturn(true);
+        doAnswer(call -> { code.set(call.getArgument(1)); return null; })
+                .when(gmail).sendEmailVerificationCode(anyString(), anyString());
+        var codeRequest = mvc.perform(as(post(linked + "/code"), tenant, tutorToken)).andReturn().getResponse();
+        assertEquals(204, codeRequest.getStatus(), codeRequest.getContentAsString());
+        String activation = """
+                {"code":"%s","password":"%s"}
+                """.formatted(code.get(), PASSWORD);
+        mvc.perform(as(json(put(linked + "/password"), activation), tenant, tutorToken))
+                .andExpect(status().isNoContent());
+        mvc.perform(as(json(put(linked + "/password"), activation), tenant, tutorToken))
+                .andExpect(status().isBadRequest());
+        var response = mvc.perform(json(post(endpoint + "/login"), login)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("STUDENT")).andReturn().getResponse();
+        String studentToken = com.jayway.jsonpath.JsonPath.read(response.getContentAsString(), "$.token");
+        mvc.perform(as(get(posts), tenant, studentToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+        mvc.perform(as(get(endpoint + "/profile"), tenant, studentToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(""));
+        String personalEmail = "alumna@example.invalid";
+        mvc.perform(as(json(post(endpoint + "/profile/email/code"),
+                "{\"email\":\"" + personalEmail + "\"}"), tenant, studentToken)).andExpect(status().isNoContent());
+        mvc.perform(as(json(put(endpoint + "/profile/email"), """
+                {"email":"%s","code":"%s"}
+                """.formatted(personalEmail, code.get())), tenant, studentToken)).andExpect(status().isNoContent());
+        mvc.perform(as(get(endpoint + "/profile"), tenant, studentToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(personalEmail));
+        verifyCampusDeliveries(mvc, tenant, teacherToken, studentToken, tutorToken, studentId, roomName, year,
+                posts.replace("/posts", ""));
+        verifyCalendarAttendance(mvc, tenant, directorToken, teacherToken, studentToken, tutorToken,
+                teacherId, roomId, subjectId, studentId);
+        verifyFees(mvc, tenant, directorToken, tutorToken, studentId);
+        verifyGradebook(mvc, tenant, directorToken, teacherToken, studentToken, tutorToken, roomId, subjectId, studentId, year);
+        jdbc.update("DELETE FROM student_tutors WHERE student_id=?", studentId);
+        mvc.perform(as(get(posts), tenant, studentToken)).andExpect(status().isUnauthorized());
+    }
+
+    private void verifyGradebook(MockMvc mvc, String tenant, String director, String teacher, String student,
+            String tutor, String room, String subject, String pupil, int year) throws Exception {
+        String root = "/api/v1/gradebook";
+        String adminEmail = "boletines@example.invalid";
+        createStaff(mvc,tenant,director,adminEmail,"ADMINISTRATIVE","30111421");
+        String admin = activateTestLogin(tenant,adminEmail,"30111421");
+        String termDates = """
+                {"name":"Primer trimestre","startsOn":"%d-03-01","endsOn":"%d-05-31"}
+                """.formatted(year,year);
+        mvc.perform(as(json(post(root+"/periods"),termDates),tenant,teacher)).andExpect(status().isForbidden());
+        var periodResponse = mvc.perform(as(json(post(root+"/periods"),termDates),tenant,admin))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String period = com.jayway.jsonpath.JsonPath.read(periodResponse.getContentAsString(),"$.id");
+        String course = root + "/periods/" + period + "/rooms/" + room + "/MANANA";
+        String sheet = course + "/subjects/" + subject;
+        String cards = root + "/published?studentId=" + pupil;
+        String other = jdbc.queryForObject("SELECT id FROM students WHERE tenant_id=? AND id<>?",String.class,tenant,pupil);
+        mvc.perform(as(get(root),tenant,teacher)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.sections[0].subjectId").value(subject));
+        mvc.perform(as(get(sheet.replace("/MANANA/","/TARDE/")),tenant,teacher)).andExpect(status().isNotFound());
+        mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(as(get(course+"/drafts"),tenant,tutor)).andExpect(status().isForbidden());
+        mvc.perform(as(get(root+"/published?studentId="+other),tenant,tutor)).andExpect(status().isNotFound());
+
+        String evaluationBody = """
+                {"title":"Prueba de fracciones","date":"%d-04-10"}
+                """.formatted(year);
+        var examResponse = mvc.perform(as(json(post(sheet+"/evaluations"),evaluationBody),tenant,teacher))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String exam = com.jayway.jsonpath.JsonPath.read(examResponse.getContentAsString(),"$.id");
+        String scores = sheet + "/evaluations/" + exam + "/notes";
+        var task = jdbc.queryForObject("""
+                SELECT p.id FROM classroom_forum_posts p JOIN classroom_forum_submissions d ON d.post_id=p.id
+                WHERE p.tenant_id=? AND d.student_id=? AND d.grade IS NOT NULL
+                """,String.class,tenant,pupil);
+        mvc.perform(as(json(post(sheet+"/evaluations"),"""
+                {"taskId":"%s","date":"%d-04-20"}
+                """.formatted(task,year)),tenant,teacher)).andExpect(status().isCreated());
+        mvc.perform(as(json(post(sheet+"/evaluations"),"""
+                {"title":"Evaluación sin corregir","date":"%d-05-09"}
+                """.formatted(year)),tenant,teacher)).andExpect(status().isCreated());
+        String notes = """
+                [{"studentId":"%s","grade":7}]
+                """.formatted(pupil);
+        mvc.perform(as(json(put(scores),notes),tenant,admin)).andExpect(status().isForbidden());
+        mvc.perform(as(json(put(scores),notes),tenant,teacher)).andExpect(status().isNoContent());
+        mvc.perform(as(json(put(sheet+"/remark"),"""
+                {"studentId":"%s","remark":"Buen trabajo durante el período."}
+                """.formatted(pupil)),tenant,teacher)).andExpect(status().isNoContent());
+        String preceptor = auth.login(tenant,"preceptor@example.invalid",PASSWORD).token();
+        mvc.perform(as(get(course+"/progress"),tenant,preceptor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].graded").value(2));
+        mvc.perform(as(get(sheet),tenant,preceptor)).andExpect(status().isForbidden());
+        mvc.perform(as(get(course+"/drafts"),tenant,admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.student.id == '%s')].subjects[0].average".formatted(pupil))
+                        .value(org.hamcrest.Matchers.contains(7.75)))
+                .andExpect(jsonPath("$[?(@.student.id == '%s')].subjects[0].pending".formatted(pupil))
+                        .value(org.hamcrest.Matchers.contains(1)));
+        String publish = """
+                {"studentId":"%s"}
+                """.formatted(pupil);
+        mvc.perform(as(json(post(course+"/publish"),publish),tenant,teacher)).andExpect(status().isForbidden());
+        mvc.perform(as(json(post(course+"/publish"),"{}"),tenant,admin)).andExpect(status().isBadRequest());
+        mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(as(json(post(course+"/publish"),publish),tenant,admin)).andExpect(status().isCreated())
+                .andExpect(content().string("1"));
+        mvc.perform(as(get(cards),tenant,tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].version").value(1))
+                .andExpect(jsonPath("$[0].subjects[0].average").value(7.75))
+                .andExpect(jsonPath("$[0].subjects[0].remark").value("Buen trabajo durante el período."))
+                .andExpect(jsonPath("$[0].subjects[0].assessments.length()").value(3));
+        mvc.perform(as(json(put(scores),notes.replace("7}","9}")),tenant,teacher)).andExpect(status().isNoContent());
+        mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].subjects[0].average").value(7.75));
+        mvc.perform(as(json(post(course+"/publish"),publish),tenant,director)).andExpect(status().isCreated());
+        mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].version").value(2))
+                .andExpect(jsonPath("$[0].subjects[0].average").value(8.75));
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM report_cards WHERE period_id=? AND student_id=?",
+                Integer.class,period,pupil));
+    }
+
+    private void verifyFees(MockMvc mvc, String tenant, String director, String tutor, String studentId) throws Exception {
+        String endpoint = "/api/v1/students/" + studentId + "/fees";
+        mvc.perform(as(get("/api/v1/institution/profile"), tenant, director)).andExpect(status().isOk());
+        entityManager.flush();
+        mvc.perform(as(get(endpoint), tenant, tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(11))
+                .andExpect(jsonPath("$[0].monthNumber").value(0))
+                .andExpect(jsonPath("$[1].monthNumber").value(3));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM student_fees WHERE student_id=?", Integer.class, studentId));
+        mvc.perform(as(get(endpoint), tenant, director)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(11));
+        entityManager.flush();
+        String payments = endpoint + "/payments";
+        String changes = """
+                [{"monthNumber":0,"paid":true},{"monthNumber":3,"paid":true}]
+                """;
+        mvc.perform(as(json(put(payments), changes), tenant, tutor)).andExpect(status().isForbidden());
+        mvc.perform(as(json(put(payments), changes), tenant, director)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("PAID")).andExpect(jsonPath("$[1].status").value("PAID"));
+        entityManager.flush();
+        var paymentTime = jdbc.queryForObject("SELECT payment_date FROM student_fees WHERE student_id=? AND month_number=3",
+                java.time.LocalDateTime.class, studentId);
+        mvc.perform(as(json(put(payments), changes), tenant, director)).andExpect(status().isOk());
+        entityManager.flush();
+        assertEquals(paymentTime, jdbc.queryForObject("SELECT payment_date FROM student_fees WHERE student_id=? AND month_number=3",
+                java.time.LocalDateTime.class, studentId));
+        mvc.perform(as(json(put(payments), """
+                [{"monthNumber":0,"paid":false},{"monthNumber":1,"paid":true}]
+                """), tenant, director)).andExpect(status().isBadRequest());
+        mvc.perform(as(get(endpoint), tenant, tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("PAID"));
+        jdbc.update("UPDATE student_fees SET status='PENDING',due_date=? WHERE student_id=? AND month_number=4",
+                LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires")).minusDays(1), studentId);
+        jdbc.update("UPDATE student_fees SET due_date=? WHERE student_id=? AND month_number=3",
+                LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires")).minusDays(1), studentId);
+        jdbc.update("DELETE FROM student_fees WHERE student_id=? AND month_number=5", studentId);
+        entityManager.clear();
+        mvc.perform(as(get(endpoint), tenant, tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(11)).andExpect(jsonPath("$[2].status").value("OVERDUE"));
+        assertEquals(10, jdbc.queryForObject("SELECT COUNT(*) FROM student_fees WHERE student_id=?", Integer.class, studentId));
+        mvc.perform(as(json(put(payments), """
+                [{"monthNumber":3,"paid":false}]
+                """), tenant, director)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[1].status").value("OVERDUE"))
+                .andExpect(jsonPath("$[1].paymentDate").doesNotExist());
+    }
+
+    private void verifyCalendarAttendance(MockMvc mvc, String tenant, String director, String teacher,
+            String student, String tutor, String teacherId, String room, String subject, String pupil) throws Exception {
+        LocalDate date = LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires"))
+                .with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
+        String schedules = "/api/v1/class-schedules";
+        mvc.perform(as(get(schedules + "/options").param("classroomId", room), tenant, director))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].teacherId").value(teacherId));
+        var response = mvc.perform(as(json(post(schedules), """
+                {"classroomId":"%s","subjectId":"%s","teacherId":"%s","dayOfWeek":1,"startTime":"08:00","endTime":"09:00"}
+                """.formatted(room,subject,teacherId)),tenant,director)).andExpect(status().isOk()).andReturn().getResponse();
+        String schedule = com.jayway.jsonpath.JsonPath.read(response.getContentAsString(),"$.id");
+        mvc.perform(as(get(schedules), tenant, student)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].subject").value("Matemática"));
+        String exception = schedules + "/" + schedule + "/exceptions/" + date;
+        mvc.perform(as(json(put(exception), "{}"),tenant,teacher)).andExpect(status().isForbidden());
+        mvc.perform(as(json(put(exception), "{}"),tenant,director)).andExpect(status().isOk());
+        mvc.perform(as(get(schedules + "/exceptions"),tenant,tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].scheduleId").value(schedule));
+        mvc.perform(as(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(exception),tenant,director))
+                .andExpect(status().isOk());
+        mvc.perform(as(get(schedules + "/exceptions"),tenant,tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(as(get("/api/v1/calendar/deadlines"),tenant,student)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        String attendance = "/api/v1/attendance";
+        String dayQuery = "?roomId=" + room + "&shift=MANANA&date=" + date;
+        String monthQuery = "?roomId=" + room + "&shift=MANANA&month=" + date + "&studentId=" + pupil;
+        mvc.perform(as(json(put(attendance + "/policy"),"""
+                {"limitUnits":20,"countExcused":false}
+                """),tenant,director)).andExpect(status().isOk());
+        String half = """
+                {"revision":0,"marks":[{"studentId":"%s","units":1,"excused":true},{"studentId":"%s","units":0,"excused":false}]}
+                """;
+        String other = jdbc.queryForObject("""
+                SELECT id FROM students WHERE tenant_id=? AND id<>? AND status='ACTIVE'
+                """,String.class,tenant,pupil);
+        mvc.perform(as(json(put(attendance + "/day" + dayQuery),half.formatted(pupil,other)),tenant,teacher))
+                .andExpect(status().isForbidden());
+        String preceptorEmail = "preceptor@example.invalid";
+        createStaff(mvc,tenant,director,preceptorEmail,"PRECEPTOR","30111408");
+        String preceptor = activateTestLogin(tenant,preceptorEmail,"30111408");
+        mvc.perform(as(json(put(attendance + "/day" + dayQuery),half.formatted(pupil,other)),tenant,preceptor))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+        mvc.perform(as(get(attendance + "/month" + monthQuery),tenant,student)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalUnits").value(0)).andExpect(jsonPath("$.excusedUnits").value(1))
+                .andExpect(jsonPath("$.policy.limitUnits").value(20));
+        mvc.perform(as(get(attendance + "/month" + monthQuery.replace(pupil,other)),tenant,tutor))
+                .andExpect(status().isNotFound());
+        mvc.perform(as(json(put(attendance + "/day" + dayQuery),"""
+                {"revision":1,"marks":[{"studentId":"%s","units":2,"excused":false},{"studentId":"%s","units":0,"excused":false}]}
+                """.formatted(pupil,other)),tenant,director)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.revision").value(2));
+        mvc.perform(as(get(attendance + "/month" + monthQuery),tenant,tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalUnits").value(2));
+        mvc.perform(as(json(put(attendance + "/day" + dayQuery),half.formatted(pupil,other)),tenant,preceptor))
+                .andExpect(status().isConflict());
+        assertEquals(3, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM attendance_changes c JOIN attendance_days d ON d.id=c.day_id WHERE d.tenant_id=?
+                """,Integer.class,tenant));
+        var eventResponse = mvc.perform(as(json(post("/api/v1/calendar/events"), """
+                {"title":"Jornada especial","date":"%s","category":"ACTIVIDAD","section":"GENERAL"}
+                """.formatted(date)),tenant,director)).andExpect(status().isOk()).andReturn().getResponse();
+        String eventId = com.jayway.jsonpath.JsonPath.read(eventResponse.getContentAsString(), "$.id");
+        mvc.perform(as(json(put("/api/v1/calendar/events/" + eventId), """
+                {"title":"Jornada sin clases","date":"%s","category":"SIN_CLASES","section":"GENERAL"}
+                """.formatted(date)),tenant,director)).andExpect(status().isOk());
+        entityManager.flush();
+        mvc.perform(as(json(put(attendance + "/day" + dayQuery),half.formatted(pupil,other).replace("\"revision\":0","\"revision\":2")),
+                tenant,preceptor)).andExpect(status().isBadRequest());
+    }
+
+    private void verifyCampusDeliveries(MockMvc mvc, String tenant, String teacherToken, String studentToken,
+            String tutorToken, String studentId, String roomName, int year, String space) throws Exception {
+        var root = mvc.perform(as(json(post(space + "/folders"), """
+                {"name":"Unidad 1"}
+                """), tenant, teacherToken)).andExpect(status().isCreated()).andReturn().getResponse();
+        String parent = com.jayway.jsonpath.JsonPath.read(root.getContentAsString(), "$.id");
+        var child = mvc.perform(as(json(post(space + "/folders"), """
+                {"name":"Práctica","parentId":"%s"}
+                """.formatted(parent)), tenant, teacherToken)).andExpect(status().isCreated()).andReturn().getResponse();
+        String folder = com.jayway.jsonpath.JsonPath.read(child.getContentAsString(), "$.id");
+        mvc.perform(as(json(post(space + "/folders"), """
+                {"name":"Carpeta inválida","parentId":"sin-acceso"}
+                """), tenant, teacherToken)).andExpect(status().isNotFound());
+        String material = """
+                {"folderId":"%s","kind":"TASK","title":"Práctica de fracciones",
+                 "resourceUrl":"https://example.com/guia","dueDate":"2099-03-10"}
+                """.formatted(folder);
+        var guide = new MockMultipartFile("file", "guia.txt", "text/plain", "Consigna".getBytes(StandardCharsets.UTF_8));
+        mvc.perform(as(multipart(space + "/materials").file(campusData(material)).file(guide), tenant, teacherToken))
+                .andExpect(status().isCreated());
+        mvc.perform(as(multipart(space + "/materials").file(campusData("""
+                {"kind":"CONTENT","title":"Material","resourceUrl":"javascript:alert(1)"}
+                """)), tenant, teacherToken)).andExpect(status().isBadRequest());
+        mvc.perform(as(multipart(space + "/materials").file(campusData("""
+                {"folderId":"%s","kind":"CONTENT","title":"Material","body":"Apuntes"}
+                """.formatted(folder))), tenant, teacherToken)).andExpect(status().isCreated());
+        var board = mvc.perform(as(get(space + "/board"), tenant, studentToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.folders.length()").value(2))
+                .andExpect(jsonPath("$.materials.length()").value(4)).andReturn().getResponse();
+        var tasks = com.jayway.jsonpath.JsonPath.<List<String>>read(board.getContentAsString(),
+                "$.materials[?(@.fileName == 'guia.txt')].id");
+        String task = tasks.getFirst();
+        String target = space + "/materials/" + task;
+        String submission = target + "/submissions/" + studentId;
+        mvc.perform(as(get(target + "/file"), tenant, studentToken)).andExpect(status().isOk())
+                .andExpect(content().bytes(guide.getBytes()));
+        mvc.perform(as(get(target + "/submissions"), tenant, tutorToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("PENDING"));
+        mvc.perform(as(multipart(HttpMethod.PUT, target + "/submission").file(campusData("""
+                {"body":"Primera entrega"}
+                """)), tenant, studentToken)).andExpect(status().isNoContent());
+        mvc.perform(as(get(target + "/submissions"), tenant, studentToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("SUBMITTED"));
+
+        String other = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO students(id, tenant_id, first_name, last_name, document_number, birth_date,
+                                     academic_year, classroom, student_shift)
+                SELECT ?, tenant_id, 'Otro', 'Alumno', '89121301', birth_date, ?, ?, 'MANANA'
+                FROM students WHERE id = ?
+                """, other, year, roomName, studentId);
+        jdbc.update("DELETE FROM classroom_forum_submissions WHERE post_id = ? AND student_id = ?", task, studentId);
+        jdbc.update("UPDATE classroom_forum_posts SET due_date = ? WHERE id = ?",
+                LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires")).minusDays(1), task);
+        mvc.perform(as(get(target + "/submissions"), tenant, studentToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("MISSING"));
+        var answer = new MockMultipartFile("file", "entrega.txt", "text/plain", "Respuesta".getBytes(StandardCharsets.UTF_8));
+        mvc.perform(as(multipart(HttpMethod.PUT, target + "/submission").file(campusData("{}")).file(answer),
+                tenant, studentToken)).andExpect(status().isNoContent());
+        mvc.perform(as(get(submission + "/file"), tenant, tutorToken)).andExpect(status().isOk())
+                .andExpect(content().bytes(answer.getBytes()));
+        mvc.perform(as(get(target + "/submissions/" + other + "/file"), tenant, studentToken)).andExpect(status().isNotFound());
+        mvc.perform(as(get(target + "/submissions"), tenant, teacherToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+        String feedback = """
+                {"grade":8.5,"feedback":"Bien resuelto"}
+                """;
+        mvc.perform(as(json(put(submission + "/review"), feedback), tenant, tutorToken)).andExpect(status().isForbidden());
+        mvc.perform(as(json(put(submission + "/review"), feedback), tenant, teacherToken)).andExpect(status().isNoContent());
+        mvc.perform(as(get(target + "/submissions"), tenant, tutorToken)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].status").value("LATE"))
+                .andExpect(jsonPath("$[0].grade").value(8.5))
+                .andExpect(jsonPath("$[0].feedback").value("Bien resuelto"));
+        mvc.perform(as(multipart(HttpMethod.PUT, target + "/submission").file(campusData("{}")).file(answer),
+                tenant, studentToken)).andExpect(status().isConflict());
+    }
+
+    private MockMultipartFile campusData(String json) {
+        return new MockMultipartFile("data", "", "application/json", json.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -90,6 +558,78 @@ class EduCoreSgeApplicationTests {
         } finally {
             users.deleteById(account.id);
         }
+    }
+
+    @Test
+    @Transactional
+    void contactEmailIsUniquePerSchoolAndSessionsCannotCrossSchools() throws Exception {
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(web).apply(springSecurity()).build();
+        String primary = createSchoolForEmailTest(EducationLevel.PRIMARIA);
+        String secondary = createSchoolForEmailTest(EducationLevel.SECUNDARIA);
+        String sharedEmail = "familia@example.invalid";
+        String primaryDni = "30111401";
+        String secondaryDni = "30111402";
+        String primaryDirector = auth.login(primary, PRINCIPAL_EMAIL, PASSWORD).token();
+        String secondaryDirector = auth.login(secondary, PRINCIPAL_EMAIL, PASSWORD).token();
+        mvc.perform(as(json(post("/api/v1/tutors"), tutor(sharedEmail, primaryDni)), primary, primaryDirector))
+                .andExpect(status().isOk());
+        mvc.perform(as(json(post("/api/v1/tutors"), tutor(sharedEmail, secondaryDni)), secondary, secondaryDirector))
+                .andExpect(status().isOk());
+
+        mvc.perform(json(post("/api/v1/auth/login"), login(secondary, sharedEmail, primaryDni)))
+                .andExpect(status().isUnauthorized());
+        var primaryLogin = mvc.perform(json(post("/api/v1/auth/login"),
+                        login(primary, " FAMILIA@EXAMPLE.INVALID ", primaryDni)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.institutionId").value(primary))
+                .andReturn().getResponse();
+        mvc.perform(json(post("/api/v1/auth/login"), login(secondary, sharedEmail, secondaryDni)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.institutionId").value(secondary));
+        String primaryToken = com.jayway.jsonpath.JsonPath.read(primaryLogin.getContentAsString(), "$.token");
+        mvc.perform(as(get("/api/v1/auth/me"), primary, primaryToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.institutionId").value(primary));
+        mvc.perform(as(get("/api/v1/auth/me"), secondary, primaryToken)).andExpect(status().isUnauthorized());
+
+        String teacherEmail = "docente-correo@example.invalid";
+        createStaff(mvc, primary, primaryDirector, teacherEmail, "TEACHER", "30111405");
+        mvc.perform(as(json(post("/api/v1/tutors"),
+                        tutor(" DOCENTE-CORREO@EXAMPLE.INVALID ", "30111406")), primary, primaryDirector))
+                .andExpect(status().isConflict());
+        String repeatedEmail = " FAMILIA@EXAMPLE.INVALID ";
+        mvc.perform(as(json(post("/api/v1/tutors"), tutor(repeatedEmail, "30111403")), primary, primaryDirector))
+                .andExpect(status().isConflict());
+        mvc.perform(as(json(post(STAFF), staff(repeatedEmail, "TEACHER", "30111404")), primary, primaryDirector))
+                .andExpect(status().isConflict());
+    }
+
+    private String createSchoolForEmailTest(EducationLevel level) {
+        String tenant = UUID.randomUUID().toString();
+        var school = new TenantJpaEntity();
+        school.setId(tenant);
+        school.setName("Escuela de prueba de correos");
+        school.setSlug("correo-" + tenant);
+        school.setEducationLevel(level);
+        tenants.saveAndFlush(school);
+        var account = new AuthUser();
+        account.id = UUID.randomUUID().toString();
+        account.tenantId = tenant;
+        account.email = PRINCIPAL_EMAIL;
+        account.passwordHash = passwords.encode(PASSWORD);
+        account.role = Rol.DIRECTOR;
+        account.mustChangePassword = false;
+        users.saveAndFlush(account);
+        return tenant;
+    }
+
+    private static String tutor(String email, String dni) {
+        return """
+                {"firstName":"María","lastName":"Prueba","documentNumber":"%s","relationship":"MADRE","email":"%s"}
+                """.formatted(dni, email);
+    }
+
+    private static String login(String tenant, String email, String password) {
+        return """
+                {"institutionId":"%s","email":"%s","password":"%s"}
+                """.formatted(tenant, email, password);
     }
 
     @Test
@@ -227,7 +767,8 @@ class EduCoreSgeApplicationTests {
         return auth.login(tenant, email, PASSWORD).token();
     }
 
-    private static MockHttpServletRequestBuilder as(MockHttpServletRequestBuilder request, String tenant, String token) {
+    private static AbstractMockHttpServletRequestBuilder<?> as(AbstractMockHttpServletRequestBuilder<?> request,
+            String tenant, String token) {
         return request.header("X-Institution-Id", tenant).header("Authorization", "Bearer " + token);
     }
 

@@ -3,6 +3,8 @@ package com.educore.sge.institution.web.academic;
 import com.educore.sge.institution.infrastructure.domain.ClassroomShift;
 import com.educore.sge.institution.infrastructure.entity.ClassroomConfigJpaEntity;
 import com.educore.sge.institution.infrastructure.repository.ClassroomConfigRepository;
+import com.educore.sge.institution.infrastructure.repository.TenantJpaRepository;
+import com.educore.sge.institution.service.ClassroomCatalogService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +23,10 @@ public class ClassroomConfigController {
     // 1. Dejamos una sola inyección del repositorio
     @Autowired
     private ClassroomConfigRepository repository;
+    @Autowired
+    private TenantJpaRepository tenants;
+    @Autowired
+    private ClassroomCatalogService catalog;
     @Autowired
     private com.educore.sge.auth.RoleScopeService scopes;
     @Autowired
@@ -42,6 +48,10 @@ public class ClassroomConfigController {
         if (scopes.is(authentication, "TUTOR")) {
             var tutorId = scopes.verifiedTutorId(authentication, institutionId);
             var linked = students.findByTenantIdAndTutor(institutionId, tutorId);
+            return rooms.stream().filter(room -> scopes.tutorCanReadClassroom(room, linked)).toList();
+        }
+        if (scopes.is(authentication, "STUDENT")) {
+            var linked = students.findById(scopes.verifiedStudentId(authentication, institutionId)).stream().toList();
             return rooms.stream().filter(room -> scopes.tutorCanReadClassroom(room, linked)).toList();
         }
         return rooms;
@@ -84,22 +94,22 @@ public class ClassroomConfigController {
         return createdList;
     }
 
-    /** Cuatro categorías iniciales. No modifica aulas existentes ni las duplica. */
+    /** Carga el catálogo del nivel cuando la institución todavía no tiene aulas. */
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
     @PostMapping("/defaults")
     @org.springframework.transaction.annotation.Transactional
     public List<ClassroomConfigJpaEntity> createDefaults(@RequestHeader("X-Institution-Id") String institutionId) {
+        var school = tenants.lockById(institutionId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Institución no encontrada."));
         if (!repository.findByTenantId(institutionId).isEmpty())
             throw new ResponseStatusException(HttpStatus.CONFLICT,"La institución ya tiene aulas: modificá las existentes desde el gestor.");
         java.util.List<ClassroomConfigJpaEntity> result = new java.util.ArrayList<>();
-        String[] names = {"Maternal (1-2 años)", "Primera sección (3 años)", "Segunda sección (4 años)", "Tercera sección (5 años)"};
-        int[] ages = {1,3,4,5};
-        for (int i=0; i<names.length; i++) {
+        for (var classroom : catalog.getDefaults(school.getEducationLevel())) {
             for(ClassroomShift turn : List.of(ClassroomShift.MANANA,ClassroomShift.TARDE)){
                 ClassroomConfigJpaEntity room=new ClassroomConfigJpaEntity();
                 room.setId(UUID.randomUUID().toString());room.setTenantId(institutionId);
-                room.setName(names[i]+" ("+(turn==ClassroomShift.MANANA?"Mañana":"Tarde")+")");
-                room.setMinimumAge(ages[i]);room.setShift(turn);
+                room.setName(classroom.name()+" ("+(turn==ClassroomShift.MANANA?"Mañana":"Tarde")+")");
+                room.setMinimumAge(classroom.minimumAge());room.setShift(turn);
                 result.add(repository.save(room));
             }
         }

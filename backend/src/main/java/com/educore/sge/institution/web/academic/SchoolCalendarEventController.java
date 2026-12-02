@@ -19,7 +19,7 @@ public class SchoolCalendarEventController {
     public List<SchoolCalendarEventJpaEntity> list(@RequestHeader("X-Institution-Id") String tenant,
         org.springframework.security.core.Authentication authentication) {
         var events=repository.findByTenantId(tenant);
-        if(scopes.is(authentication,"TUTOR"))return events.stream()
+        if(scopes.is(authentication,"TUTOR") || scopes.is(authentication,"STUDENT"))return events.stream()
             .filter(e->"GENERAL".equals(e.getSection()) || "FAMILIAS".equals(e.getSection())).toList();
         return events;
     }
@@ -27,20 +27,43 @@ public class SchoolCalendarEventController {
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
     public SchoolCalendarEventJpaEntity create(@RequestHeader("X-Institution-Id") String tenant,
                                                @RequestBody SchoolCalendarEventJpaEntity event) {
-        if (event.getTitle() == null || event.getTitle().isBlank() || event.getDate() == null
-                || event.getCategory() == null || event.getSection() == null)
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Evento incompleto");
+        validate(event);
         event.setId(UUID.randomUUID().toString());
         event.setTenantId(tenant);
         return repository.save(event);
     }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
+    public SchoolCalendarEventJpaEntity update(@RequestHeader("X-Institution-Id") String tenant, @PathVariable String id,
+                                               @RequestBody SchoolCalendarEventJpaEntity input) {
+        var current = owned(tenant, id);
+        validate(input);
+        current.setTitle(input.getTitle());
+        current.setDate(input.getDate());
+        current.setCategory(input.getCategory());
+        current.setSection(input.getSection());
+        return repository.save(current);
+    }
+
+    private void validate(SchoolCalendarEventJpaEntity event) {
+        if (event.getTitle() == null || event.getTitle().isBlank() || event.getDate() == null
+                || event.getCategory() == null || event.getSection() == null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Evento incompleto");
+        if ("FERIADO".equals(event.getCategory()) || "SIN_CLASES".equals(event.getCategory()))
+            event.setSection("GENERAL");
+    }
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
     public void delete(@RequestHeader("X-Institution-Id") String tenant, @PathVariable String id) {
+        repository.delete(owned(tenant,id));
+    }
+
+    private SchoolCalendarEventJpaEntity owned(String tenant, String id) {
         var event = repository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Evento no encontrado"));
         if (!tenant.equals(event.getTenantId()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Evento de otra institución");
-        repository.delete(event);
+        return event;
     }
 }

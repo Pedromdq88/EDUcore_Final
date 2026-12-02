@@ -34,6 +34,8 @@ public class DirectorBootstrap implements ApplicationRunner {
     @Value("${educore.bootstrap.director-password:}") private String password;
     @Value("${educore.bootstrap.tenant-id:}") private String tenantId;
     @Value("${educore.bootstrap.school-name:}") private String schoolName;
+    @Value("${EDUCORE_BOOTSTRAP_SCHOOL_SLUG:}") private String schoolSlug;
+    @Value("${EDUCORE_BOOTSTRAP_EDUCATION_LEVEL:JARDIN}") private EducationLevel educationLevel;
 
     public DirectorBootstrap(AuthUserRepository users, TenantJpaRepository tenants,
                              StaffJpaRepository staff, PasswordEncoder encoder, PlatformTransactionManager transactionManager) {
@@ -46,8 +48,11 @@ public class DirectorBootstrap implements ApplicationRunner {
     }
     @Override
     public void run(ApplicationArguments ignored) {
-        if (!email.isBlank() || !password.isBlank()) {
-            transaction.executeWithoutResult(status -> ensurePrincipal(selectInitialSchool(tenants.findInstitutionIds()), true));
+        if (!email.isBlank() || !password.isBlank() || !schoolSlug.isBlank()) {
+            transaction.executeWithoutResult(status -> {
+                String schoolId = selectInitialSchool(tenants.findInstitutionIds());
+                if (schoolId != null) ensurePrincipal(schoolId, true);
+            });
         }
         for (String schoolId : tenants.findInstitutionIds()) {
             transaction.executeWithoutResult(status -> ensurePrincipal(schoolId, false));
@@ -59,21 +64,42 @@ public class DirectorBootstrap implements ApplicationRunner {
             throw new IllegalStateException("DIRECTOR: configurá correo y contraseña entre 12 y 72 caracteres; no se permiten credenciales vacías.");
         }
         if (!tenantId.isBlank()) {
+            if (!schoolSlug.isBlank())
+                throw new IllegalStateException("Configurá el ID de una escuela existente o el slug de la escuela nueva.");
             if (!schoolIds.contains(tenantId)) {
                 throw new IllegalStateException("Institución configurada para el director no existe: " + tenantId);
             }
             return tenantId;
         }
+        if (!schoolSlug.isBlank()) {
+            String slug = schoolSlug.strip();
+            if (!slug.matches("[a-z0-9]+(?:-[a-z0-9]+)*") || slug.length() > 255)
+                throw new IllegalStateException("El slug debe usar minúsculas, números y guiones, hasta 255 caracteres.");
+            return tenants.findBySlug(slug).map(school -> {
+                if (school.getEducationLevel() != educationLevel)
+                    throw new IllegalStateException("El slug ya pertenece a una escuela de otro nivel.");
+                return school.getId();
+            }).orElseGet(() -> createSchool(slug));
+        }
         if (schoolIds.size() == 1) return schoolIds.getFirst();
         if (schoolIds.isEmpty() && !schoolName.isBlank()) {
-            TenantJpaEntity school = new TenantJpaEntity();
-            school.setId(UUID.randomUUID().toString());
-            school.setSlug(school.getId());
-            school.setName(schoolName);
-            school.setEducationLevel(EducationLevel.JARDIN);
-            return tenants.save(school).getId();
+            return createSchool(UUID.randomUUID().toString());
         }
+        if (schoolIds.size() > 1 && schoolIds.stream().allMatch(id ->
+                !users.findByTenantIdAndRoleAndEnabledTrueOrderById(id, Rol.DIRECTOR).isEmpty())) return null;
         throw new IllegalStateException("Para provisionar un director se requiere exactamente una institución o EDUCORE_DIRECTOR_TENANT_ID.");
+    }
+
+    private String createSchool(String slug) {
+        String name = schoolName.strip();
+        if (name.isEmpty() || name.length() > 150)
+            throw new IllegalStateException("Configurá un nombre de escuela de hasta 150 caracteres.");
+        TenantJpaEntity school = new TenantJpaEntity();
+        school.setId(UUID.randomUUID().toString());
+        school.setSlug(slug);
+        school.setName(name);
+        school.setEducationLevel(educationLevel);
+        return tenants.save(school).getId();
     }
 
     private void provisionInitialDirector(TenantJpaEntity school) {

@@ -11,6 +11,8 @@ import java.util.List;
 
 @Repository
 public interface TenantJpaRepository extends JpaRepository<TenantJpaEntity, String> {
+    Optional<TenantJpaEntity> findBySlug(String slug);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select tenant from TenantJpaEntity tenant where tenant.id = :id")
     Optional<TenantJpaEntity> lockById(String id);

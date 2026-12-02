@@ -41,6 +41,14 @@ public class RoleScopeService {
     public boolean is(Authentication a, String role) {
         return a != null && a.getAuthorities().stream().anyMatch(x->x.getAuthority().equals("ROLE_"+role));
     }
+
+    public String verifiedStudentId(Authentication actor, String tenant) {
+        var identity = StudentAccountController.account(actor);
+        if (!is(actor, "STUDENT") || !tenant.equals(identity.tenantId()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return accounts.eligibleStudentId(tenant, identity.accountId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN));
+    }
     public Set<String> teacherClassrooms(Authentication a, String tenant) {
         if (!is(a,"TEACHER")) return Set.of();
         var user=accounts.findByTenantIdAndEmailIgnoreCase(tenant,a.getName())

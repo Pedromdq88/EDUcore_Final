@@ -82,7 +82,7 @@ public class EmailProofService {
             pending.remove(k);return false;
         }
         if(!passwords.matches(code,challenge.hashedCode))return false;
-        pending.remove(k);
+        if (!pending.remove(k, challenge)) return false;
         proof.put(k,Instant.now().plus(VERIFIED_TTL));
         return true;
     }

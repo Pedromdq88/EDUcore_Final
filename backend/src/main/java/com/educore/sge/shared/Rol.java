@@ -6,5 +6,6 @@ public enum Rol {
     ADMINISTRATIVE,
     PRECEPTOR,
     TEACHER,
-    TUTOR
+    TUTOR,
+    STUDENT
 }

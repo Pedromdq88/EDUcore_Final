@@ -15,6 +15,14 @@ import java.util.List;
 
 @Repository
 public interface StudentJpaRepository extends JpaRepository<StudentJpaEntity, String> {
+    @Modifying
+    @Query(value = """
+        INSERT INTO student_accounts(tenant_id, student_id)
+        SELECT id, :studentId FROM tenants
+        WHERE id = :tenant AND education_level IN ('PRIMARIA', 'SECUNDARIA')
+        """, nativeQuery = true)
+    void createPendingAccount(String tenant, String studentId);
+
 
     List<StudentJpaEntity> findByTenantId(String tenantId);
     @Query("SELECT DISTINCT s FROM StudentJpaEntity s JOIN s.tutors t WHERE s.tenantId = :tenantId AND t.id = :tutorId")

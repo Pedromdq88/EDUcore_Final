@@ -39,10 +39,21 @@ public class SecurityConfig {
                 .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .authorizeHttpRequests(routes -> routes
                         .requestMatchers("/api/v1/public/**", "/api/v1/auth/login", "/api/v1/auth/forgot-password", "/api/v1/auth/verify-reset-code", "/api/v1/auth/reset-password", "/actuator/health", "/actuator/health/**", "/error").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/student-account/login").permitAll()
                         .requestMatchers("/api/calendar/**").denyAll() // Endpoint antiguo no aislado por institución.
                         .requestMatchers("/api/v1/auth/my-students", "/api/v1/auth/my-students/**").hasRole("TUTOR")
                         .requestMatchers(HttpMethod.GET, "/api/v1/announcements/students/*/private")
                             .hasAnyRole("DIRECTOR", "ADMINISTRATIVE", "PRECEPTOR", "TUTOR")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/classroom-spaces", "/api/v1/classroom-spaces/**")
+                            .hasAnyRole("DIRECTOR", "ADMINISTRATIVE", "PRECEPTOR", "TEACHER", "TUTOR", "STUDENT")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/classroom-spaces/*/*/*/materials/*/submission")
+                            .hasRole("STUDENT")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/gradebook", "/api/v1/gradebook/published")
+                            .hasAnyRole("DIRECTOR", "ADMINISTRATIVE", "PRECEPTOR", "TEACHER", "TUTOR", "STUDENT")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/attendance/**", "/api/v1/calendar/deadlines",
+                                "/api/v1/calendar/events", "/api/v1/class-schedules", "/api/v1/class-schedules/exceptions",
+                                "/api/v1/classrooms-config")
+                            .hasAnyRole("DIRECTOR", "ADMINISTRATIVE", "PRECEPTOR", "TEACHER", "TUTOR", "STUDENT")
                         // Lectura limitada. Cada controlador comprueba la institución y los alumnos vinculados.
                         .requestMatchers(HttpMethod.GET, "/api/v1/announcements", "/api/v1/calendar/events",
                                 "/api/v1/institution/profile", "/api/v1/institutions/settings/emails",

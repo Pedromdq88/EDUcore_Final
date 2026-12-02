@@ -58,7 +58,7 @@ public class StudentTutorService {
 
         // 2. Regla de negocio: Máximo 2 tutores
         if (tutorRequests.size() > 2) {
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Un alumno de Jardín de Infantes no puede tener más de 2 tutores legales asignados.");
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Un alumno no puede tener más de 2 tutores legales asignados.");
         }
 
         if (tutorRequests.stream().anyMatch(r -> r == null || r.getTutorId() == null || r.getTutorId().isBlank())) {

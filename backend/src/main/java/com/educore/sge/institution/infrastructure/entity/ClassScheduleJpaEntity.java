@@ -17,6 +17,10 @@ import java.time.LocalTime;
         private String subject;
         @Column(name = "teacher_name", nullable = false)
         private String teacherName;
+        @Column(name = "subject_id", length = 36)
+        private String subjectId;
+        @Column(name = "teacher_id", length = 36)
+        private String teacherId;
         @Column(name = "day_of_week", nullable = false)
         private Integer dayOfWeek;
         @Column(name = "start_time", nullable = false)

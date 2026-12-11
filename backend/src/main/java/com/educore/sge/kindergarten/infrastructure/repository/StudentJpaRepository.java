@@ -24,6 +24,9 @@ public interface StudentJpaRepository extends JpaRepository<StudentJpaEntity, St
     void createPendingAccount(String tenant, String studentId);
 
 
+    @Query(value = "SELECT id FROM tenants WHERE id = :tenant FOR UPDATE", nativeQuery = true)
+    String lockLegajoScope(@Param("tenant") String tenant);
+
     List<StudentJpaEntity> findByTenantId(String tenantId);
     @Query("SELECT DISTINCT s FROM StudentJpaEntity s JOIN s.tutors t WHERE s.tenantId = :tenantId AND t.id = :tutorId")
     List<StudentJpaEntity> findByTenantIdAndTutor(@Param("tenantId") String tenantId, @Param("tutorId") String tutorId);

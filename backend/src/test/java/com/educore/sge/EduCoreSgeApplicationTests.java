@@ -170,6 +170,24 @@ class EduCoreSgeApplicationTests {
         for (String path : new String[]{"/api/v1/students", "/api/v1/calendar/events", "/api/v1/announcements"}) {
             mvc.perform(as(get(path), school.getId(), token)).andExpect(status().isOk());
         }
+        mvc.perform(as(json(put("/api/v1/classrooms-config/" + roomId), """
+                {"name":"Aula renombrada","minimumAge":%d,"shift":"MANANA"}
+                """.formatted(age)),tenant,token)).andExpect(status().isOk());
+        assertEquals("Aula renombrada",jdbc.queryForObject(
+                "SELECT classroom FROM staff_assignments WHERE tenant_id=? AND staff_id=? AND classroom='Aula renombrada'",
+                String.class,tenant,teacherId));
+        assertEquals(1,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM students WHERE tenant_id=? AND classroom='Aula renombrada'",Integer.class,tenant));
+        var beforeCombined = mvc.perform(as(get(posts),tenant,teacherToken));
+        beforeCombined.andExpect(status().isOk());
+        jdbc.update("UPDATE institution_classrooms_config SET shift='AMBOS' WHERE id=?",roomId);
+        mvc.perform(as(get(posts),tenant,teacherToken)).andExpect(status().isNotFound());
+        jdbc.update("""
+                INSERT INTO staff_assignments(id,staff_id,tenant_id,subject,classroom,shift)
+                VALUES (?,?,?,'Matemática','Aula renombrada','TARDE')
+                """,UUID.randomUUID().toString(),teacherId,tenant);
+        entityManager.clear();
+        mvc.perform(as(get(posts),tenant,teacherToken)).andExpect(status().isOk());
         tenants.findById(tenant).orElseThrow().setEducationLevel(EducationLevel.JARDIN);
         entityManager.flush();
         mvc.perform(as(get(spaces), tenant, teacherToken))
@@ -198,7 +216,7 @@ class EduCoreSgeApplicationTests {
         tutor.passwordHash = passwords.encode(PASSWORD);
         users.saveAndFlush(tutor);
         mvc.perform(as(json(post("/api/v1/students"), """
-                {"firstName":"Ana","lastName":"Prueba","documentNumber":"89121300",
+                {"firstName":"Ana","lastName":"Prueba","documentNumber":"89121300","legajoNumber":"0001",
                  "birthDate":"%s","academicYear":%d,"classroom":"%s","studentShift":"MANANA",
                  "tutors":[{"id":"%s"}]}
                 """.formatted(birth, year, roomName, tutorId)), tenant, directorToken)).andExpect(status().isOk());
@@ -333,6 +351,26 @@ class EduCoreSgeApplicationTests {
                 .andExpect(jsonPath("$[0].subjects[0].average").value(8.75));
         assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM report_cards WHERE period_id=? AND student_id=?",
                 Integer.class,period,pupil));
+        String newRoom = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO institution_classrooms_config(id,tenant_id,name,minimum_age,shift)
+                VALUES (?,?,'Curso de traslado',15,'MANANA')
+                """,newRoom,tenant);
+        jdbc.update("""
+                INSERT INTO staff_assignments (id,staff_id,tenant_id,subject,classroom,shift)
+                SELECT UUID(),a.staff_id,a.tenant_id,a.subject,'Curso de traslado','MANANA'
+                FROM staff_assignments a WHERE a.tenant_id=? AND a.subject='Matemática' LIMIT 1
+                """,tenant);
+        jdbc.update("UPDATE students SET classroom='Curso de traslado' WHERE tenant_id=? AND id=?",tenant,pupil);
+        entityManager.clear();
+        String transferred = course.replace(room,newRoom);
+        mvc.perform(as(get(transferred + "/drafts"),tenant,admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].subjects[0].average").value(8.75));
+        mvc.perform(as(json(post(transferred + "/publish"),publish),tenant,admin))
+                .andExpect(status().isCreated());
+        mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].version").value(3))
+                .andExpect(jsonPath("$[0].subjects[0].average").value(8.75));
     }
 
     private void verifyFees(MockMvc mvc, String tenant, String director, String tutor, String studentId) throws Exception {
@@ -395,7 +433,31 @@ class EduCoreSgeApplicationTests {
         String schedule = com.jayway.jsonpath.JsonPath.read(response.getContentAsString(),"$.id");
         mvc.perform(as(get(schedules), tenant, student)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].subject").value("Matemática"));
-        String exception = schedules + "/" + schedule + "/exceptions/" + date;
+        for (String reader : java.util.List.of(teacher, student, tutor)) {
+            mvc.perform(as(get(schedules), tenant, reader)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].teacherId").value(teacherId));
+            mvc.perform(as(json(post(schedules), "{}"), tenant, reader)).andExpect(status().isForbidden());
+        }
+        String other = UUID.randomUUID().toString();
+        jdbc.update("""
+            INSERT INTO class_schedules(id,tenant_id,classroom_id,teacher_id,subject_id,subject,teacher_name,
+               day_of_week,start_time,end_time,valid_from,valid_until)
+            SELECT ?,tenant_id,classroom_id,UUID(),subject_id,subject,teacher_name,
+               2,start_time,end_time,valid_from,valid_until FROM class_schedules WHERE id=?
+            """,other,schedule);
+        mvc.perform(as(get(schedules),tenant,teacher)).andExpect(jsonPath("$.length()").value(1));
+        for (String reader : java.util.List.of(student,tutor))
+            mvc.perform(as(get(schedules),tenant,reader)).andExpect(jsonPath("$.length()").value(2));
+        jdbc.update("DELETE FROM class_schedules WHERE id=?",other);
+        LocalDate classDate = LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires"))
+                .with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.MONDAY));
+        String exception = schedules + "/" + schedule + "/exceptions/" + classDate;
+        mvc.perform(as(json(put(exception),"""
+                {"startTime":"10:00","endTime":"11:00"}
+                """),tenant,director)).andExpect(status().isOk());
+        mvc.perform(as(json(post(schedules),"""
+                {"classroomId":"%s","subjectId":"%s","teacherId":"%s","dayOfWeek":1,"startTime":"10:30","endTime":"11:30"}
+                """.formatted(room,subject,teacherId)),tenant,director)).andExpect(status().isConflict());
         mvc.perform(as(json(put(exception), "{}"),tenant,teacher)).andExpect(status().isForbidden());
         mvc.perform(as(json(put(exception), "{}"),tenant,director)).andExpect(status().isOk());
         mvc.perform(as(get(schedules + "/exceptions"),tenant,tutor)).andExpect(status().isOk())
@@ -404,6 +466,20 @@ class EduCoreSgeApplicationTests {
                 .andExpect(status().isOk());
         mvc.perform(as(get(schedules + "/exceptions"),tenant,tutor)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
+        LocalDate effective = LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires"));
+        entityManager.flush();
+        jdbc.update("UPDATE class_schedules SET valid_from=? WHERE id=?",effective.minusDays(7),schedule);
+        entityManager.clear();
+        var modified = mvc.perform(as(json(put(schedules + "/" + schedule),"""
+                {"classroomId":"%s","subjectId":"%s","teacherId":"%s","dayOfWeek":1,"startTime":"09:00","endTime":"10:00"}
+                """.formatted(room,subject,teacherId)),tenant,director)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.validFrom").value(effective.toString())).andReturn().getResponse();
+        String newVersion = com.jayway.jsonpath.JsonPath.read(modified.getContentAsString(),"$.id");
+        assertFalse(schedule.equals(newVersion));
+        entityManager.flush();
+        assertEquals(effective,jdbc.queryForObject("SELECT valid_until FROM class_schedules WHERE id=?",LocalDate.class,schedule));
+        assertEquals(java.time.LocalTime.of(8,0),
+                jdbc.queryForObject("SELECT start_time FROM class_schedules WHERE id=?",java.time.LocalTime.class,schedule));
         mvc.perform(as(get("/api/v1/calendar/deadlines"),tenant,student)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2));
 
@@ -419,6 +495,14 @@ class EduCoreSgeApplicationTests {
         String other = jdbc.queryForObject("""
                 SELECT id FROM students WHERE tenant_id=? AND id<>? AND status='ACTIVE'
                 """,String.class,tenant,pupil);
+        jdbc.update("UPDATE academic_enrollment_history SET starts_on=? WHERE tenant_id=? AND student_id=?",
+                date,tenant,pupil);
+        jdbc.update("UPDATE academic_enrollment_history SET starts_on=? WHERE tenant_id=? AND student_id=?",
+                date.plusDays(1),tenant,other);
+        mvc.perform(as(get(attendance + "/day" + dayQuery),tenant,director)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.students.length()").value(1)).andExpect(jsonPath("$.students[0].id").value(pupil));
+        jdbc.update("UPDATE academic_enrollment_history SET starts_on=? WHERE tenant_id=? AND student_id=?",
+                date,tenant,other);
         mvc.perform(as(json(put(attendance + "/day" + dayQuery),half.formatted(pupil,other)),tenant,teacher))
                 .andExpect(status().isForbidden());
         String preceptorEmail = "preceptor@example.invalid";
@@ -437,11 +521,53 @@ class EduCoreSgeApplicationTests {
                 .andExpect(jsonPath("$.revision").value(2));
         mvc.perform(as(get(attendance + "/month" + monthQuery),tenant,tutor)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalUnits").value(2));
+        LocalDate archivedDate = date.minusYears(1);
+        String archive = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO attendance_days (id,tenant_id,classroom_id,academic_year,shift,class_date,revision)
+                VALUES (?,?,?,?,'MANANA',?,1)
+                """,archive,tenant,room,archivedDate.getYear(),archivedDate);
+        jdbc.update("INSERT INTO attendance_marks (day_id,student_id,units,excused) VALUES (?,?,1,FALSE)",archive,pupil);
+        mvc.perform(as(get(attendance),tenant,tutor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.years[1]").value(archivedDate.getYear()));
+        mvc.perform(as(get(attendance + "/month" + monthQuery.replace(date.toString(),archivedDate.toString())),tenant,tutor))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalUnits").value(1));
+        mvc.perform(as(get(attendance + "/month" + monthQuery.replace(date.toString(),archivedDate.toString())),tenant,teacher))
+                .andExpect(status().isBadRequest());
         mvc.perform(as(json(put(attendance + "/day" + dayQuery),half.formatted(pupil,other)),tenant,preceptor))
                 .andExpect(status().isConflict());
         assertEquals(3, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM attendance_changes c JOIN attendance_days d ON d.id=c.day_id WHERE d.tenant_id=?
                 """,Integer.class,tenant));
+        String destination = UUID.randomUUID().toString();
+        String remaining = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO institution_classrooms_config (id,tenant_id,name,minimum_age,shift)
+                VALUES (?,?,'Curso de asistencia trasladada',6,'MANANA')
+                """,destination,tenant);
+        jdbc.update("UPDATE students SET classroom='Curso de asistencia trasladada' WHERE tenant_id=? AND id=?",tenant,pupil);
+        jdbc.update("""
+                INSERT INTO students(id,tenant_id,first_name,last_name,document_number,birth_date,
+                                     academic_year,classroom,student_shift)
+                SELECT ?,tenant_id,'Estudiante','Pendiente','89121309',birth_date,academic_year,classroom,student_shift
+                FROM students WHERE id=?
+                """,remaining,pupil);
+        jdbc.update("UPDATE academic_enrollment_history SET starts_on=? WHERE classroom_id=? AND student_id IN (?,?)",
+                date,destination,pupil,remaining);
+        String transferredDay = dayQuery.replace(room,destination);
+        mvc.perform(as(get(attendance+"/day"+transferredDay),tenant,preceptor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.students.length()").value(1))
+                .andExpect(jsonPath("$.students[0].id").value(remaining))
+                .andExpect(jsonPath("$.registeredElsewhere[0].id").value(pupil));
+        mvc.perform(as(json(put(attendance+"/day"+transferredDay),"""
+                {"revision":0,"marks":[{"studentId":"%s","units":0,"excused":false}]}
+                """.formatted(remaining)),tenant,preceptor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.registeredElsewhere[0].id").value(pupil));
+        jdbc.update("DELETE FROM attendance_days WHERE tenant_id=? AND classroom_id=?",tenant,destination);
+        jdbc.update("DELETE FROM students WHERE id=?",remaining);
+        jdbc.update("UPDATE students SET classroom=(SELECT name FROM institution_classrooms_config WHERE id=?) WHERE id=?",
+                room,pupil);
+        entityManager.clear();
         var eventResponse = mvc.perform(as(json(post("/api/v1/calendar/events"), """
                 {"title":"Jornada especial","date":"%s","category":"ACTIVIDAD","section":"GENERAL"}
                 """.formatted(date)),tenant,director)).andExpect(status().isOk()).andReturn().getResponse();
@@ -472,6 +598,14 @@ class EduCoreSgeApplicationTests {
                  "resourceUrl":"https://example.com/guia","dueDate":"2099-03-10"}
                 """.formatted(folder);
         var guide = new MockMultipartFile("file", "guia.txt", "text/plain", "Consigna".getBytes(StandardCharsets.UTF_8));
+        mvc.perform(as(multipart(space + "/materials").file(campusData(material)), tenant, studentToken))
+                .andExpect(status().isForbidden());
+        mvc.perform(as(multipart(space + "/materials").file(campusData(material)), tenant, tutorToken))
+                .andExpect(status().isForbidden());
+        mvc.perform(as(multipart(space + "/materials").file(campusData(material)),
+                tenant, auth.login(tenant, PRINCIPAL_EMAIL, PASSWORD).token())).andExpect(status().isForbidden());
+        mvc.perform(as(multipart(space.substring(0,space.lastIndexOf('/')+1) + "no-asignada/materials")
+                .file(campusData(material)), tenant, teacherToken)).andExpect(status().isNotFound());
         mvc.perform(as(multipart(space + "/materials").file(campusData(material)).file(guide), tenant, teacherToken))
                 .andExpect(status().isCreated());
         mvc.perform(as(multipart(space + "/materials").file(campusData("""

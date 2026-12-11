@@ -60,6 +60,7 @@ public class GradebookController {
     private record Context(int year, Period period, Section section, List<Person> students) {}
     private record ReportHeader(String id, int year, String period, String student, String room, String shift,
                                 int version, Instant publishedAt) {}
+    private record PreviousMark(String subjectId, String subject, AssessmentResult assessment) {}
 
     @GetMapping
     @Transactional(readOnly = true)
@@ -309,8 +310,49 @@ public class GradebookController {
         var versions = new HashMap<String,Integer>();
         jdbc.query("SELECT student_id,MAX(version) FROM report_cards WHERE period_id=? GROUP BY student_id",
                 rs -> { versions.put(rs.getString(1),rs.getInt(2)); },first.period().id());
-        return first.students().stream().map(student -> new Draft(student,results.getOrDefault(student.id(),List.of()),
+        return first.students().stream().map(student -> new Draft(student,
+                withPreviousGrades(tenant,first,student.id(),results.getOrDefault(student.id(),List.of())),
                 versions.getOrDefault(student.id(),0))).toList();
+    }
+
+    private List<SubjectResult> withPreviousGrades(String tenant, Context context, String student,
+                                                   List<SubjectResult> current) {
+        var section = context.section();
+        var previous = jdbc.query("""
+                SELECT e.subject_id,COALESCE(s.name,'Materia archivada'),e.id,e.title,e.assessed_on,
+                       COALESCE(m.grade,d.grade)
+                FROM gradebook_evaluations e
+                LEFT JOIN academic_subjects s ON s.id=e.subject_id AND s.tenant_id=?
+                LEFT JOIN gradebook_marks m ON m.evaluation_id=e.id AND m.student_id=?
+                LEFT JOIN classroom_forum_submissions d ON d.post_id=e.source_post_id AND d.student_id=?
+                WHERE e.period_id=? AND (e.classroom_id<>? OR e.shift<>?)
+                  AND COALESCE(m.grade,d.grade) IS NOT NULL
+                  AND (e.source_post_id IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM gradebook_evaluations current_eval
+                      WHERE current_eval.period_id=e.period_id AND current_eval.classroom_id=?
+                        AND current_eval.shift=? AND current_eval.source_post_id=e.source_post_id
+                  ))
+                ORDER BY e.assessed_on,e.title,e.id
+                """,(rs,n) -> new PreviousMark(rs.getString(1),rs.getString(2),new AssessmentResult(
+                rs.getString(3),rs.getString(4),rs.getObject(5,LocalDate.class),rs.getBigDecimal(6))),
+                tenant,student,student,context.period().id(),section.roomId(),section.shift(),section.roomId(),section.shift());
+        if (previous.isEmpty()) return current;
+        var merged = new java.util.LinkedHashMap<String,SubjectResult>();
+        current.forEach(subject -> merged.put(subject.subjectId(),subject));
+        for (var group : previous.stream().collect(java.util.stream.Collectors.groupingBy(PreviousMark::subjectId)).values()) {
+            var first = group.getFirst();
+            SubjectResult present = merged.get(first.subjectId());
+            var assessments = new ArrayList<AssessmentResult>();
+            if (present != null) assessments.addAll(present.assessments());
+            group.forEach(mark -> assessments.add(mark.assessment()));
+            var grades = assessments.stream().map(AssessmentResult::grade).filter(java.util.Objects::nonNull).toList();
+            BigDecimal average = grades.stream().reduce(BigDecimal.ZERO,BigDecimal::add)
+                    .divide(BigDecimal.valueOf(grades.size()),2,RoundingMode.HALF_UP);
+            merged.put(first.subjectId(),new SubjectResult(first.subjectId(),first.subject(),average,grades.size(),
+                    assessments.size()-grades.size(),present == null ? "" : present.remark(),List.copyOf(assessments)));
+        }
+        return merged.values().stream().sorted(java.util.Comparator.comparing(SubjectResult::subject)
+                .thenComparing(SubjectResult::subjectId)).toList();
     }
 
     private Sheet sheet(String tenant, Context context, boolean withTasks) {

@@ -7,6 +7,3 @@ spring:
     baseline-on-migrate: true
 
 management:
-  health:
-    rabbit:
-      enabled: false

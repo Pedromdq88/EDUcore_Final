@@ -35,6 +35,8 @@ public class ClassroomConfigController {
     private com.educore.sge.institution.infrastructure.repository.StaffJpaRepository staff;
     @Autowired
     private com.educore.sge.institution.infrastructure.repository.ClassScheduleRepository schedules;
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @GetMapping
     public List<ClassroomConfigJpaEntity> getClassrooms(
@@ -158,11 +160,13 @@ public class ClassroomConfigController {
     // 3. Agregamos protección de roles al PUT
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
     @PutMapping("/{id}")
+    @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<?> updateClassroom(
             @RequestHeader("X-Institution-Id") String tenantId,
             @PathVariable String id,
             @RequestBody ClassroomConfigJpaEntity payload) {
         try {
+            tenants.lockById(tenantId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Institución no encontrada."));
             Optional<ClassroomConfigJpaEntity> optionalClassroom = repository.findById(id);
 
             if (optionalClassroom.isEmpty()) {
@@ -178,18 +182,41 @@ public class ClassroomConfigController {
             if(payload.getShift()==ClassroomShift.AMBOS && existingClassroom.getShift()!=ClassroomShift.AMBOS)
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                    "El turno Ambos se elige al crear una nueva aula, para generar dos registros.");
-            ensureAvailable(tenantId,payload.getName().trim(),payload.getShift()==null?existingClassroom.getShift():payload.getShift(),id);
-            existingClassroom.setName(payload.getName().trim());
+            String name = com.educore.sge.shared.validation.RecordValidation.requiredText(payload.getName(),"Nombre del aula",100);
+            String oldName = existingClassroom.getName();
+            ClassroomShift oldShift = existingClassroom.getShift();
+            ClassroomShift newShift = payload.getShift() == null ? oldShift : payload.getShift();
+            ensureAvailable(tenantId,name,newShift,id);
+            if (oldShift != newShift && jdbc.queryForObject("""
+                    SELECT (SELECT COUNT(*) FROM students WHERE tenant_id=? AND classroom=?)
+                         + (SELECT COUNT(*) FROM staff_assignments WHERE tenant_id=? AND classroom=?)
+                         + (SELECT COUNT(*) FROM class_schedules WHERE tenant_id=? AND classroom_id=?)
+                    """,Integer.class,tenantId,oldName,tenantId,oldName,tenantId,id) > 0)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Creá un aula para el nuevo turno y trasladá las asignaciones.");
+            boolean unambiguous = repository.findByTenantId(tenantId).stream()
+                    .noneMatch(room -> !room.getId().equals(id) && room.getName().equalsIgnoreCase(oldName));
+            existingClassroom.setName(name);
             existingClassroom.setMinimumAge(payload.getMinimumAge());
             if (payload.getShift() != null) existingClassroom.setShift(payload.getShift());
 
-            ClassroomConfigJpaEntity updatedClassroom = repository.save(existingClassroom);
+            ClassroomConfigJpaEntity updatedClassroom = repository.saveAndFlush(existingClassroom);
+            if (!oldName.equals(name)) {
+                jdbc.update("""
+                        UPDATE students SET classroom=? WHERE tenant_id=? AND classroom=?
+                        AND (student_shift=? OR ?='AMBOS' OR (? AND student_shift IS NULL))
+                        """,name,tenantId,oldName,oldShift.name(),oldShift.name(),unambiguous);
+                jdbc.update("""
+                        UPDATE staff_assignments SET classroom=? WHERE tenant_id=? AND classroom=?
+                        AND (shift=? OR ?='AMBOS')
+                        """,name,tenantId,oldName,oldShift.name(),oldShift.name());
+                if (unambiguous) jdbc.update("UPDATE institution_staff SET classroom=? WHERE tenant_id=? AND classroom=?",name,tenantId,oldName);
+            }
 
             return ResponseEntity.ok(updatedClassroom);
 
         } catch (ResponseStatusException e) { throw e;
         } catch (Exception e) {
-            return ResponseEntity.badRequest().body("Error al actualizar el aula: " + e.getMessage());
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No se pudo actualizar el aula.", e);
         }
     }
     private void ensureAvailable(String tenant, String name, ClassroomShift shift, String ignoreId){

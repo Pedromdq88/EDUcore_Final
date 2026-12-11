@@ -110,18 +110,102 @@ public class ClassroomBoardController {
                         @RequestPart("data") MaterialInput input, @RequestPart(required = false) MultipartFile file,
                         Authentication actor) {
         forum.requireSpace(tenant, year, room, subject, actor);
+        saveMaterial(tenant, year, room, subject, null, input, file, actor);
+    }
+
+    @PutMapping(value = "/materials/{post}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('TEACHER')")
+    @Transactional
+    public void edit(@RequestHeader("X-Institution-Id") String tenant, @PathVariable int year,
+                     @PathVariable String room, @PathVariable String subject, @PathVariable String post,
+                     @RequestPart("data") MaterialInput input, @RequestPart(required = false) MultipartFile file,
+                     Authentication actor) {
+        forum.requireSpace(tenant, year, room, subject, actor);
+        saveMaterial(tenant, year, room, subject, post, input, file, actor);
+    }
+
+    @DeleteMapping("/materials/{post}")
+    @PreAuthorize("hasRole('TEACHER')")
+    @Transactional
+    public void deleteTask(@RequestHeader("X-Institution-Id") String tenant, @PathVariable int year,
+                           @PathVariable String room, @PathVariable String subject, @PathVariable String post,
+                           Authentication actor) {
+        var space = forum.requireSpace(tenant, year, room, subject, actor);
+        if (jdbc.queryForList("""
+                SELECT id FROM classroom_forum_posts WHERE tenant_id = ? AND classroom_id = ? AND subject_id = ?
+                AND academic_year = ? AND id = ? AND kind IN ('TASK','NOTICE') FOR UPDATE
+                """, String.class, tenant, room, subject, year, post).isEmpty()) throw notFound();
+        boolean hasWork = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM classroom_forum_submissions WHERE post_id = ?)
+                    OR EXISTS(SELECT 1 FROM gradebook_evaluations WHERE source_post_id = ?)
+                """, Boolean.class, post, post));
+        if (hasWork) throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "La tarea tiene entregas o está vinculada al boletín.");
+        int recorded = jdbc.update("""
+                INSERT INTO classroom_post_edits
+                (tenant_id,classroom_id,subject_id,academic_year,post_id,editor_staff_id,editor_name,changes_json)
+                SELECT p.tenant_id,p.classroom_id,p.subject_id,p.academic_year,p.id,s.id,
+                       CONCAT(s.first_name,' ',s.last_name), JSON_OBJECT(
+                       'action','DELETE','kind',p.kind,'author',p.author_name,'title',p.title,
+                       'body',p.body,'link',p.resource_url,'due',p.due_date,'file',p.file_name)
+                FROM classroom_forum_posts p JOIN institution_staff s ON s.id=? AND s.tenant_id=p.tenant_id
+                WHERE p.id=? AND p.tenant_id=?
+                """, scopes.teacherStaffId(actor, tenant), post, tenant);
+        if (recorded != 1) throw new IllegalStateException("No se pudo registrar la eliminación");
+        jdbc.update("DELETE FROM classroom_forum_posts WHERE id = ? AND tenant_id = ?", post, tenant);
+    }
+
+    private void saveMaterial(String tenant, int year, String room, String subject, String post,
+                              MaterialInput input, MultipartFile file, Authentication actor) {
+        record Existing(LocalDate due, String fileName, String kind) {}
+        Existing existing = null;
+        if (post != null) {
+            var rows = jdbc.query("""
+                    SELECT due_date, file_name, kind FROM classroom_forum_posts WHERE id = ? AND tenant_id = ?
+                    AND classroom_id = ? AND subject_id = ? AND academic_year = ? AND kind IN ('TASK','NOTICE') FOR UPDATE
+                    """, (rs, row) -> new Existing(rs.getObject(1, LocalDate.class), rs.getString(2), rs.getString(3)),
+                    post, tenant, room, subject, year);
+            if (rows.isEmpty()) throw notFound();
+            existing = rows.getFirst();
+            if (!existing.kind().equals(input.kind())) throw badRequest("Conservá el tipo de publicación original.");
+        }
         requireFolder(tenant, year, room, subject, input.folderId());
         if (input.kind() == null || !Set.of("TASK", "NOTICE", "CONTENT").contains(input.kind()))
             throw badRequest("Elegí tarea, aviso o contenido.");
         LocalDate due = input.dueDate();
-        if (due != null && (!"TASK".equals(input.kind()) || due.isBefore(LocalDate.now(SCHOOL_ZONE)) || due.getYear() > 2100))
+        if (due != null && (!"TASK".equals(input.kind()) || (due.isBefore(LocalDate.now(SCHOOL_ZONE)) && (existing == null || !due.equals(existing.due()))) || due.getYear() > 2100))
             throw badRequest("Revisá la fecha de entrega.");
         String title = RecordValidation.requiredText(input.title(), "Título", 150);
         String body = optionalText(input.body(), "Publicación", 8000);
         String link = resourceUrl(input.resourceUrl());
         Attachment attachment = readFile(file);
-        if (body.isEmpty() && link.isEmpty() && attachment.name() == null)
+        if (body.isEmpty() && link.isEmpty() && attachment.name() == null && (existing == null || existing.fileName() == null))
             throw badRequest("Agregá un texto, un enlace o un archivo.");
+        if (existing != null) {
+            String staffId = scopes.teacherStaffId(actor, tenant);
+            jdbc.update("""
+                    INSERT INTO classroom_post_edits
+                    (tenant_id,classroom_id,subject_id,academic_year,post_id,editor_staff_id,editor_name,changes_json)
+                    SELECT p.tenant_id,p.classroom_id,p.subject_id,p.academic_year,p.id,s.id,
+                           CONCAT(s.first_name,' ',s.last_name), JSON_OBJECT(
+                           'title',JSON_ARRAY(p.title,?), 'body',JSON_ARRAY(p.body,?),
+                           'link',JSON_ARRAY(p.resource_url,?), 'due',JSON_ARRAY(p.due_date,?),
+                           'file',JSON_ARRAY(p.file_name,COALESCE(?,p.file_name)),
+                           'fileChanged',IF(? IS NULL,0,1))
+                    FROM classroom_forum_posts p JOIN institution_staff s ON s.id=? AND s.tenant_id=p.tenant_id
+                    WHERE p.id=? AND p.tenant_id=? AND NOT (
+                      BINARY p.title <=> BINARY ? AND BINARY COALESCE(p.body,'') <=> BINARY ?
+                      AND BINARY COALESCE(p.resource_url,'') <=> BINARY ? AND p.due_date <=> ?
+                      AND (? IS NULL OR (BINARY p.file_name <=> BINARY ? AND p.file_data <=> ?)))
+                    """, title, body, link.isEmpty() ? null : link, due, attachment.name(), attachment.name(),
+                    staffId, post, tenant, title, body, link, due, attachment.name(), attachment.name(), attachment.bytes());
+            jdbc.update("""
+                    UPDATE classroom_forum_posts SET title = ?, body = ?, resource_url = ?, due_date = ?,
+                    file_name = COALESCE(?, file_name), file_data = COALESCE(?, file_data)
+                    WHERE id = ? AND tenant_id = ?
+                    """, title, body, link.isEmpty() ? null : link, due, attachment.name(), attachment.bytes(), post, tenant);
+            return;
+        }
         String author = jdbc.queryForObject("""
                 SELECT CONCAT(first_name, ' ', last_name) FROM institution_staff WHERE tenant_id = ? AND id = ?
                 """, String.class, tenant, scopes.teacherStaffId(actor, tenant));
@@ -132,6 +216,21 @@ public class ClassroomBoardController {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, UUID.randomUUID().toString(), tenant, room, subject, year, author, input.kind(), title, body,
                 due, input.folderId(), link.isEmpty() ? null : link, attachment.name(), attachment.bytes());
+    }
+
+    public record Edit(long id, String postId, Instant editedAt, String editor, String changes) {}
+
+    @GetMapping("/edit-history")
+    @PreAuthorize("hasRole('DIRECTOR')")
+    @Transactional(readOnly = true)
+    public List<Edit> editHistory(@RequestHeader("X-Institution-Id") String tenant, @PathVariable int year,
+                                  @PathVariable String room, @PathVariable String subject, Authentication actor) {
+        forum.requireSpace(tenant, year, room, subject, actor);
+        return jdbc.query("""
+                SELECT id,post_id,edited_at,editor_name,changes_json FROM classroom_post_edits
+                WHERE tenant_id=? AND classroom_id=? AND subject_id=? AND academic_year=? ORDER BY id DESC
+                """, (rs, row) -> new Edit(rs.getLong(1), rs.getString(2), rs.getTimestamp(3).toInstant(),
+                rs.getString(4), rs.getString(5)), tenant, room, subject, year);
     }
 
     @GetMapping("/materials/{post}/file")

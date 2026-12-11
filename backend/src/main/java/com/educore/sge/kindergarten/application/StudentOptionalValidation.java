@@ -7,12 +7,16 @@ import org.springframework.web.server.ResponseStatusException;
 public final class StudentOptionalValidation {
     private StudentOptionalValidation() {}
 
+    public static String legajo(String value) {
+        return optional(value, "Legajo", 50, "^(?=.*[\\p{L}0-9])[\\p{L}\\p{M}0-9 ./#_-]+$");
+    }
+
     public static void validate(StudentJpaEntity student) {
         if (!Boolean.TRUE.equals(student.getHasForeignDocument())) {
             student.setForeignDocumentType(null);
             student.setForeignDocumentNumber(null);
         }
-        student.setLegajoNumber(optional(student.getLegajoNumber(), "Legajo", 50, "^(?=.*[\\p{L}0-9])[\\p{L}\\p{M}0-9 ./#_-]+$"));
+        student.setLegajoNumber(legajo(student.getLegajoNumber()));
         student.setCuil(optional(student.getCuil(), "CUIL", 11, "^[0-9]{11}$"));
         student.setForeignDocumentType(optional(student.getForeignDocumentType(), "Tipo de documento extranjero", 20, "^(?=.*[\\p{L}])[\\p{L}\\p{M} .,'’/-]+$"));
         student.setForeignDocumentNumber(optional(student.getForeignDocumentNumber(), "Número de documento extranjero", 20, "^[A-Za-z0-9]+(?:[ .\\/-][A-Za-z0-9]+)*$"));

@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 import java.time.LocalTime;
+import java.time.LocalDate;
 
     @Entity
     @Table(name = "class_schedules")
@@ -27,6 +28,10 @@ import java.time.LocalTime;
         private LocalTime startTime;
         @Column(name = "end_time", nullable = false)
         private LocalTime endTime;
+        @Column(name = "valid_from", nullable = false)
+        private LocalDate validFrom;
+        @Column(name = "valid_until", nullable = false)
+        private LocalDate validUntil;
     }
 
 

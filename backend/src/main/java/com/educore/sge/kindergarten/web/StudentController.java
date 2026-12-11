@@ -99,6 +99,8 @@ public class StudentController {
 
     private void validateStudentIdentityAndContact(StudentJpaEntity student) {
         com.educore.sge.kindergarten.application.StudentOptionalValidation.validate(student);
+        if (student.getLegajoNumber() == null || student.getLegajoNumber().isBlank())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El número de legajo es obligatorio.");
         // Los registros con documentación física deben llevar únicamente dígitos.
         // La condición "sin DNI" / "en trámite" se maneja sin inventar números.
         if (student.getDniStatus() == null ||
@@ -140,6 +142,7 @@ public class StudentController {
     public StudentJpaEntity createStudent(
             @RequestHeader("X-Institution-Id") String institutionId,
             @RequestBody StudentJpaEntity student) {
+        repository.lockLegajoScope(institutionId);
 
         if (student.getFirstName() == null || student.getFirstName().isBlank() ||
             student.getLastName() == null || student.getLastName().isBlank() || student.getBirthDate() == null) {
@@ -261,6 +264,29 @@ public class StudentController {
         repository.delete(alumno);
     }
 
+    public record Legajo(String legajoNumber) {}
+
+    @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
+    @PatchMapping("/{id}/legajo")
+    @org.springframework.transaction.annotation.Transactional
+    public Legajo assignLegajo(@RequestHeader("X-Institution-Id") String institutionId,
+                               @PathVariable String id, @RequestBody Legajo input) {
+        repository.lockLegajoScope(institutionId);
+        var student = repository.lockStudent(institutionId, id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Alumno no encontrado."));
+        if (student.getLegajoNumber() != null && !student.getLegajoNumber().isBlank())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Este alumno ya tiene legajo. Actualizá la planilla.");
+        String value = com.educore.sge.kindergarten.application.StudentOptionalValidation.legajo(input.legajoNumber());
+        if (value == null || value.isBlank())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ingresá un número de legajo.");
+        if (repository.findByTenantId(institutionId).stream().anyMatch(s ->
+                s.getLegajoNumber() != null && value.equalsIgnoreCase(s.getLegajoNumber().trim())))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ese legajo ya está asignado a otro alumno.");
+        student.setLegajoNumber(value);
+        repository.save(student);
+        return new Legajo(value);
+    }
+
     public record ClassroomChange(String classroomName, ClassroomShift shift) {}
 
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
@@ -286,10 +312,12 @@ public class StudentController {
 
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
     @PutMapping("/{id}")
+    @org.springframework.transaction.annotation.Transactional
     public StudentJpaEntity updateStudent(
             @RequestHeader("X-Institution-Id") String institutionId,
             @PathVariable String id,
             @RequestBody StudentJpaEntity updatedStudent) {
+        repository.lockLegajoScope(institutionId);
 
         StudentJpaEntity existing = repository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Alumno no encontrado"));

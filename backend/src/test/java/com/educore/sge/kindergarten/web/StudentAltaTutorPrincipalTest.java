@@ -31,6 +31,7 @@ class StudentAltaTutorPrincipalTest {
 
     private StudentJpaEntity sample(String... tutorIds) {
         var student = new StudentJpaEntity();
+        student.setLegajoNumber("0001");
         student.setFirstName("Ana");
         student.setLastName("Pérez");
         student.setBirthDate(LocalDate.of(2022, 1, 1));

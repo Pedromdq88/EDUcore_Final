@@ -33,10 +33,10 @@ public class AttendanceController {
 
     public record Room(String id, String name, String shift) {}
     public record Policy(Integer limitUnits, boolean countExcused) {}
-    public record Overview(int year, List<Room> rooms, Policy policy) {}
+    public record Overview(int year, List<Room> rooms, Policy policy, List<Integer> years) {}
     public record Person(String id, String name) {}
     public record Mark(String studentId, Integer units, boolean excused) {}
-    public record Day(int revision, List<Person> students, List<Mark> marks) {}
+    public record Day(int revision, List<Person> students, List<Mark> marks, List<Person> registeredElsewhere) {}
     public record SaveDay(int revision, List<Mark> marks) {}
     public record DatedMark(LocalDate date, int units, boolean excused) {}
     public record Month(List<LocalDate> savedDates, List<LocalDate> closedDates, List<Person> students,
@@ -47,7 +47,12 @@ public class AttendanceController {
     @Transactional(readOnly = true)
     public Overview overview(@RequestHeader("X-Institution-Id") String tenant, Authentication actor) {
         int year = year(tenant);
-        return new Overview(year, rooms(tenant, year, actor), policy(tenant, year));
+        var years = new java.util.ArrayList<>(List.of(year));
+        if (!scopes.is(actor,"TEACHER")) years.addAll(jdbc.queryForList("""
+                SELECT DISTINCT academic_year FROM attendance_days WHERE tenant_id=? AND academic_year<?
+                ORDER BY academic_year DESC
+                """,Integer.class,tenant,year));
+        return new Overview(year, rooms(tenant, year, actor), policy(tenant, year),years);
     }
 
     @GetMapping("/month")
@@ -55,12 +60,15 @@ public class AttendanceController {
     public Month month(@RequestHeader("X-Institution-Id") String tenant, @RequestParam String roomId,
             @RequestParam String shift, @RequestParam LocalDate month,
             @RequestParam(required = false) String studentId, Authentication actor) {
-        int year = year(tenant);
-        if (year != month.getYear()) throw bad("Elegí un mes del ciclo lectivo activo.");
-        Room room = requireRoom(tenant, year, roomId, shift, actor);
+        int activeYear = year(tenant);
+        int year = month.getYear();
+        if (year > activeYear || year < 2000 || (year != activeYear && scopes.is(actor,"TEACHER")))
+            throw bad("Elegí un ciclo lectivo disponible.");
+        Room room = requireRoom(tenant, activeYear, roomId, shift, actor);
         LocalDate start = YearMonth.from(month).atDay(1);
         LocalDate end = start.plusMonths(1);
-        List<Person> students = roster(tenant, year, room, shift, actor);
+        List<Person> students = year == activeYear || scopes.is(actor,"STUDENT") || scopes.is(actor,"TUTOR")
+                ? roster(tenant, activeYear, room, shift, actor) : archivedRoster(tenant,year,roomId,shift);
         var saved = jdbc.query("""
                 SELECT class_date FROM attendance_days WHERE tenant_id=? AND classroom_id=? AND shift=?
                   AND academic_year=? AND class_date>=? AND class_date<?
@@ -97,6 +105,16 @@ public class AttendanceController {
                 && m.date().isBefore(end)).toList(), Map.of(), total, excused, policy);
     }
 
+    private List<Person> archivedRoster(String tenant, int year, String room, String shift) {
+        return jdbc.query("""
+                SELECT DISTINCT s.id,CONCAT(s.first_name,' ',s.last_name) AS student_name
+                FROM attendance_days d JOIN attendance_marks m ON m.day_id=d.id
+                JOIN students s ON s.tenant_id=d.tenant_id AND s.id=m.student_id
+                WHERE d.tenant_id=? AND d.academic_year=? AND d.classroom_id=? AND d.shift=?
+                ORDER BY student_name,s.id
+                """,(rs,n) -> new Person(rs.getString(1),rs.getString(2)),tenant,year,room,shift);
+    }
+
     @GetMapping("/day")
     @PreAuthorize("hasAnyRole('DIRECTOR','PRECEPTOR')")
     @Transactional(readOnly = true)
@@ -105,7 +123,7 @@ public class AttendanceController {
         int year = year(tenant);
         if (date.getYear() != year) throw bad("Elegí una fecha del ciclo lectivo activo.");
         Room room = requireRoom(tenant, year, roomId, shift, actor);
-        return day(tenant, room, shift, date, roster(tenant, year, room, shift, actor));
+        return day(tenant, room, shift, date, rosterOn(tenant, year, room, shift, date));
     }
 
     @PutMapping("/day")
@@ -122,24 +140,18 @@ public class AttendanceController {
                 SELECT COUNT(*) FROM school_calendar_events WHERE tenant_id=? AND date=?
                 AND section='GENERAL' AND category IN ('FERIADO','SIN_CLASES')
                 """, Integer.class, tenant, date) > 0) throw bad("La fecha está marcada sin clases.");
-        var current = day(tenant, room, shift, date, roster(tenant, year, room, shift, actor));
+        var current = day(tenant, room, shift, date, rosterOn(tenant, year, room, shift, date));
         if (current.revision() != request.revision())
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Otra persona guardó la lista. Volvé a abrir el día.");
         var allowed = current.students().stream().map(Person::id).collect(java.util.stream.Collectors.toSet());
         var proposed = new HashMap<String, Mark>();
         if (request.marks() == null || request.marks().isEmpty() || request.marks().size() != allowed.size())
-            throw bad("Completá la asistencia de todos los alumnos.");
+            throw bad("Completá la asistencia de todos los alumnos pendientes. Si hubo un traslado, volvé a abrir la lista.");
         for (Mark mark : request.marks()) {
             if (mark == null || !allowed.contains(mark.studentId()) || mark.units() == null || mark.units() < 0
                     || mark.units() > 2 || (mark.units() == 0 && mark.excused()) || proposed.put(mark.studentId(), mark) != null)
                 throw bad("Revisá los alumnos y el tipo de falta.");
         }
-        var recordedElsewhere = jdbc.queryForList("""
-                SELECT m.student_id FROM attendance_days d JOIN attendance_marks m ON m.day_id=d.id
-                WHERE d.tenant_id=? AND d.class_date=? AND d.shift=? AND d.classroom_id<>?
-                """, String.class, tenant, date, shift, roomId);
-        if (recordedElsewhere.stream().anyMatch(proposed::containsKey))
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Hay alumnos ya registrados ese día y turno en otro curso.");
         DayKey key = dayKey(tenant, roomId, shift, date);
         var old = current.marks().stream().collect(java.util.stream.Collectors.toMap(Mark::studentId, m -> m));
         var changes = proposed.values().stream().filter(m -> !m.equals(old.get(m.studentId()))).toList();
@@ -166,7 +178,7 @@ public class AttendanceController {
                     """, id, revision, mark.studentId(), previous == null ? null : previous.units(),
                     previous == null ? null : previous.excused(), mark.units(), mark.excused(), actor.getName());
         }
-        return day(tenant, room, shift, date, current.students());
+        return day(tenant, room, shift, date, rosterOn(tenant, year, room, shift, date));
     }
 
     @PutMapping("/policy")
@@ -183,9 +195,25 @@ public class AttendanceController {
         return input;
     }
 
+    private List<Person> rosterOn(String tenant, int year, Room room, String shift, LocalDate date) {
+        return jdbc.query("""
+                SELECT DISTINCT s.id,CONCAT(s.first_name,' ',s.last_name) AS student_name
+                FROM academic_enrollment_history e JOIN students s ON s.id=e.student_id AND s.tenant_id=e.tenant_id
+                WHERE e.tenant_id=? AND e.academic_year=? AND e.classroom_id=? AND e.shift=?
+                  AND e.starts_on<=? AND (e.ends_before IS NULL OR e.ends_before>?)
+                ORDER BY student_name,s.id
+                """, (rs,n) -> new Person(rs.getString(1),rs.getString(2)),tenant,year,room.id(),shift,date,date);
+    }
+
     private Day day(String tenant, Room room, String shift, LocalDate date, List<Person> current) {
+        var recordedElsewhere = new java.util.HashSet<>(jdbc.queryForList("""
+                SELECT m.student_id FROM attendance_days d JOIN attendance_marks m ON m.day_id=d.id
+                WHERE d.tenant_id=? AND d.class_date=? AND d.shift=? AND d.classroom_id<>?
+                """, String.class, tenant, date, shift, room.id()));
+        var transferred = current.stream().filter(p -> recordedElsewhere.contains(p.id())).toList();
+        var eligible = current.stream().filter(p -> !recordedElsewhere.contains(p.id())).toList();
         DayKey key = dayKey(tenant, room.id(), shift, date);
-        if (key == null) return new Day(0, current, List.of());
+        if (key == null) return new Day(0, eligible, List.of(), transferred);
         var marks = jdbc.query("SELECT student_id,units,excused FROM attendance_marks WHERE day_id=?",
                 (rs,n) -> new Mark(rs.getString(1), rs.getInt(2), rs.getBoolean(3)), key.id());
         var previous = jdbc.query("""
@@ -193,10 +221,10 @@ public class AttendanceController {
                 JOIN attendance_marks m ON m.student_id=s.id WHERE m.day_id=? AND s.tenant_id=?
                 """, (rs,n) -> new Person(rs.getString(1), rs.getString(2)), key.id(), tenant);
         var people = new java.util.LinkedHashMap<String, Person>();
-        current.forEach(p -> people.put(p.id(), p));
-        previous.forEach(p -> people.putIfAbsent(p.id(), p));
+        eligible.forEach(p -> people.put(p.id(), p));
+        previous.stream().filter(p -> !recordedElsewhere.contains(p.id())).forEach(p -> people.putIfAbsent(p.id(), p));
         var visible = marks.stream().filter(m -> people.containsKey(m.studentId())).toList();
-        return new Day(key.revision(), List.copyOf(people.values()), visible);
+        return new Day(key.revision(), List.copyOf(people.values()), visible, transferred);
     }
 
     private DayKey dayKey(String tenant, String room, String shift, LocalDate date) {

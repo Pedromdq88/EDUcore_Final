@@ -39,6 +39,45 @@ public class ClassroomForumController {
         this.tenants = tenants;
     }
 
+    public record Activity(long id, int year, String roomId, String room, String shift, String subjectId,
+                           String subject, String editorId, String editor, Instant at, String title, boolean deleted) {}
+
+    private void checkHistoryLevel(String tenant) {
+        var level = tenants.findById(tenant).map(school -> school.getEducationLevel()).orElse(null);
+        if (level != EducationLevel.PRIMARIA && level != EducationLevel.SECUNDARIA)
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
+    @GetMapping("/history")
+    @PreAuthorize("hasRole('DIRECTOR')")
+    @Transactional(readOnly = true)
+    public List<Activity> history(@RequestHeader("X-Institution-Id") String tenant) {
+        checkHistoryLevel(tenant);
+        return jdbc.query("""
+                SELECT e.id,e.academic_year,e.classroom_id,c.name,c.shift,e.subject_id,s.name,
+                       e.editor_staff_id,e.editor_name,e.edited_at,
+                       JSON_UNQUOTE(COALESCE(JSON_EXTRACT(e.changes_json,'$.title[1]'),
+                                             JSON_EXTRACT(e.changes_json,'$.title'))),
+                       COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.changes_json,'$.action'))='DELETE',0)
+                FROM classroom_post_edits e
+                LEFT JOIN institution_classrooms_config c ON c.id=e.classroom_id AND c.tenant_id=e.tenant_id
+                LEFT JOIN academic_subjects s ON s.id=e.subject_id AND s.tenant_id=e.tenant_id
+                WHERE e.tenant_id=? ORDER BY e.edited_at DESC,e.id DESC
+                """, (rs,n) -> new Activity(rs.getLong(1),rs.getInt(2),rs.getString(3),rs.getString(4),
+                rs.getString(5),rs.getString(6),rs.getString(7),rs.getString(8),rs.getString(9),
+                rs.getTimestamp(10).toInstant(),rs.getString(11),rs.getBoolean(12)), tenant);
+    }
+
+    @GetMapping(value="/history/{id}", produces="application/json")
+    @PreAuthorize("hasRole('DIRECTOR')")
+    @Transactional(readOnly = true)
+    public String historyDetail(@RequestHeader("X-Institution-Id") String tenant, @PathVariable long id) {
+        checkHistoryLevel(tenant);
+        return jdbc.queryForList("SELECT changes_json FROM classroom_post_edits WHERE tenant_id=? AND id=?",
+                String.class, tenant, id).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
     public record Space(String classroomId, String classroomName, String shift, String subjectId,
                         String subjectName, int academicYear, boolean canPublish) {}
     public record Publication(String id, String kind, String title, String body, LocalDate dueDate,
@@ -63,7 +102,18 @@ public class ClassroomForumController {
                 JOIN academic_subjects s ON s.tenant_id = a.tenant_id AND s.name = a.subject
                 WHERE a.tenant_id = ? AND t.status = 'ACTIVE' AND t.role = 'TEACHER'
                 """;
-        if (teacher) sql += " AND t.id = ?";
+        if (teacher) sql += """
+                 AND t.id = ?
+                 AND (c.shift <> 'AMBOS' OR EXISTS (
+                     SELECT 1 FROM staff_assignments morning WHERE morning.tenant_id=a.tenant_id
+                     AND morning.staff_id=t.id AND morning.classroom=a.classroom AND morning.subject=a.subject
+                     AND morning.shift IN ('MANANA','AMBOS')
+                 ) AND EXISTS (
+                     SELECT 1 FROM staff_assignments afternoon WHERE afternoon.tenant_id=a.tenant_id
+                     AND afternoon.staff_id=t.id AND afternoon.classroom=a.classroom AND afternoon.subject=a.subject
+                     AND afternoon.shift IN ('TARDE','AMBOS')
+                 ))
+                """;
         sql += " ORDER BY c.name, c.shift, s.name";
         var found = jdbc.query(sql, (rs, row) -> new Space(rs.getString(1), rs.getString(2),
                 rs.getString(3), rs.getString(4), rs.getString(5), year, teacher),

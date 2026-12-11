@@ -83,6 +83,8 @@ En Primaria y Secundaria, cargá los horarios con una materia y un docente
 asignados al curso. Desde la semana se puede suspender una clase o cambiar
 su hora para una fecha específica. La vista también muestra eventos
 escolares y fechas de entrega del campus.
+Los cambios semanales rigen desde hoy, o desde el inicio del ciclo si todavía
+no empezó. Las fechas anteriores mantienen el horario que tuvieron.
 
 **Asistencia** admite presente, media falta y falta completa. El límite y
 el cómputo de faltas justificadas se configuran por institución y ciclo.
@@ -92,19 +94,28 @@ los docentes ven sus cursos, y cada alumno y tutor ve los registros que le
 corresponden.
 
 Para probarlo, usá un esquema aislado con la migración
-`V9__academic_calendar_and_attendance.sql` y sus migraciones anteriores.
+`V12__class_schedule_validity.sql` y sus migraciones anteriores.
+La matrícula por fecha se registra desde la migración. La asistencia que ya
+estaba guardada sigue disponible, y los ciclos anteriores son de solo
+lectura para Dirección, Administración, Preceptoría, alumnos y tutores.
+En el campus, un docente de un solo turno debe tener un aula propia para ese
+turno. Las aulas combinadas requieren una asignación del docente en ambos.
 
-## Datos de ejemplo
+## Instalación manual y datos de ejemplo
 
-Las instalaciones nuevas con Flyway usan `B1__schema_without_examples.sql` y
-las migraciones siguientes. La migración `V1__schema.sql` se conserva para
-validar las instalaciones que ya la aplicaron.
+Los dos archivos manuales están en `backend/src/main/resources/db/migration/`.
+En MySQL Workbench, pegá y ejecutá cada archivo completo en este orden:
 
-El archivo `backend/ejemplos-mysql/educore_ejemplos.sql` crea un esquema separado con Jardín,
-Primario y Secundario Once Unidos, sus cuentas y muestras de los módulos.
-Para iniciar el backend contra ese esquema cargado manualmente, usá un
-perfil con Flyway desactivado y configurá `SPRING_DATASOURCE_URL` con el
-esquema `educore_ejemplos`.
+1. `01_crear_tablas.sql` crea el esquema `educore_sge` y su estructura hasta V12.
+2. `02_cargar_ejemplos.sql` es opcional. Carga Jardín, Primario y Secundario Once Unidos,
+   sus directores y cuentas, y ejemplos de los módulos. Las credenciales de
+   demostración figuran al comienzo del archivo. Ejecutalo una sola vez sobre
+   las tablas vacías.
+
+Para iniciar el backend con ese esquema manual, configurá `SPRING_DATASOURCE_URL`
+para que apunte a `educore_sge` y ejecutalo con `SPRING_FLYWAY_ENABLED=false`.
+Las instalaciones administradas por Flyway usan las migraciones de la
+subcarpeta `db/migration/flyway/`.
 
 ## Notas y boletín
 

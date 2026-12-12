@@ -138,6 +138,8 @@ correo del sucesor, escribí **CONFIRMAR** y pulsá **Confirmar traspaso**.
 La dirección saliente conserva su cuenta. Después del traspaso, otro director
 puede gestionar su baja.
 
+Desde V14 las delegaciones se guardan en MySQL en leadership_changes. Si aún no hay una designación guardada en MySQL, el sistema consulta la carpeta anterior. Consultá la [guía de actualización y pruebas](docs/estabilizacion.md).
+
 Incluí la carpeta `${user.home}/.educore/directorship` en el respaldo de la
 instalación. Podés configurar otra ubicación con
 `educore.directorship.directory`. Si hay varios directores y se pierde la

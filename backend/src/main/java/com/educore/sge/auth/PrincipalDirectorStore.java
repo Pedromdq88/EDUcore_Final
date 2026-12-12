@@ -1,60 +1,48 @@
 package com.educore.sge.auth;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Component;
-import org.springframework.web.server.ResponseStatusException;
-
+import java.nio.file.*;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 @Component
 public class PrincipalDirectorStore {
-    private static final Logger log = LoggerFactory.getLogger(PrincipalDirectorStore.class);
+    private final JdbcTemplate jdbc;
     private final Path directory;
 
-    public PrincipalDirectorStore(@Value("${educore.directorship.directory:${user.home}/.educore/directorship}") String directory) {
+    public PrincipalDirectorStore(JdbcTemplate jdbc,
+            @Value("${educore.directorship.directory:${user.home}/.educore/directorship}") String directory) {
+        this.jdbc = jdbc;
         this.directory = Path.of(directory);
     }
 
-    String read(String tenantId) {
+    String read(String tenant) {
+        List<String> saved = jdbc.queryForList(
+                "SELECT successor_id FROM leadership_changes WHERE tenant_id=? ORDER BY id DESC LIMIT 1",
+                String.class, tenant);
+        if (!saved.isEmpty()) return saved.getFirst();
+        // V5 podía elegir un director por orden de ID. Nunca asumir esa elección en una escuela existente.
         try {
-            return Files.readString(file(tenantId)).strip();
-        } catch (NoSuchFileException ex) {
+            return Files.readString(directory.resolve(AuthService.hashToken(tenant) + ".txt")).strip();
+        } catch (NoSuchFileException absent) {
             return null;
         } catch (IOException ex) {
-            log.warn("No se pudo leer el registro local de dirección principal.", ex);
-            return null;
+            throw new IllegalStateException("No se pudo leer la dirección anterior", ex);
         }
     }
 
-    void save(String tenantId, String accountId) {
-        try {
-            Files.createDirectories(directory);
-            Path temporary = Files.createTempFile(directory, "director-", ".tmp");
-            try {
-                Files.writeString(temporary, accountId);
-                Files.move(temporary, file(tenantId), StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temporary);
-            }
-        } catch (IOException ex) {
-            throw unavailable(ex);
-        }
-    }
-
-    private Path file(String tenantId) {
-        return directory.resolve(AuthService.hashToken(tenantId) + ".txt");
-    }
-
-    private static ResponseStatusException unavailable(IOException cause) {
-        return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                "No se pudo acceder al registro local de dirección principal.", cause);
+    @Transactional
+    public void save(String tenant, String account) {
+        String previous = read(tenant);
+        if (jdbc.update("""
+            UPDATE tenants t JOIN auth_users u ON u.tenant_id=t.id
+            SET t.principal_director_id=u.id
+            WHERE t.id=? AND u.id=? AND u.enabled=1 AND u.role='DIRECTOR'
+            """, tenant, account) != 1) throw new IllegalStateException("Director no disponible");
+        jdbc.update("INSERT INTO leadership_changes(tenant_id,previous_id,successor_id) VALUES(?,?,?)",
+                tenant, previous, account);
     }
 }

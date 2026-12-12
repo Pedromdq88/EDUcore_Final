@@ -21,7 +21,7 @@ import java.util.stream.IntStream;
 @Service
 public class FeeService {
     private static final ZoneId SCHOOL_ZONE = ZoneId.of("America/Argentina/Buenos_Aires");
-    private static final List<Integer> MONTHS = IntStream.concat(IntStream.of(0), IntStream.rangeClosed(3, 12))
+    public static final List<Integer> MONTHS = IntStream.concat(IntStream.of(0), IntStream.rangeClosed(3, 12))
             .boxed().toList();
     private final FeeJpaRepository fees;
     private final SchoolProfileJpaRepository profiles;
@@ -33,7 +33,7 @@ public class FeeService {
         this.students = students;
     }
 
-    public record Payment(Integer monthNumber, Boolean paid) {}
+    public record Payment(Integer monthNumber, Boolean paid, Long revision) {}
 
     @Transactional(readOnly = true)
     public List<FeeJpaEntity> peekStudentFees(String tenant, String studentId, Integer academicYear) {
@@ -64,18 +64,26 @@ public class FeeService {
         var now = LocalDateTime.now(SCHOOL_ZONE);
         for (Payment payment : changes) {
             var fee = schedule.get(MONTHS.indexOf(payment.monthNumber()));
+            checkRevision(fee, payment.revision());
+        }
+        for (Payment payment : changes) {
+            var fee = schedule.get(MONTHS.indexOf(payment.monthNumber()));
+            if (payment.paid() == (fee.getStatus() == FeeStatus.PAID)) continue;
             setPaid(fee, payment.paid(), actor, now);
+            fee.advancePaymentRevision();
         }
         return schedule;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public FeeJpaEntity toggleFeePayment(String tenant, String studentId, Integer academicYear,
-                                         int monthNumber, String actor) {
+                                         int monthNumber, long revision, String actor) {
         int index = MONTHS.indexOf(monthNumber);
         if (index < 0) throw badRequest("Mes no válido.");
         int year = validate(tenant, studentId, academicYear, true);
         var fee = schedule(tenant, studentId, year, true).get(index);
+        checkRevision(fee, revision);
+        fee.advancePaymentRevision();
         setPaid(fee, fee.getStatus() != FeeStatus.PAID, actor, LocalDateTime.now(SCHOOL_ZONE));
         return fee;
     }
@@ -133,6 +141,12 @@ public class FeeService {
         }).toList();
     }
 
+    private static void checkRevision(FeeJpaEntity fee, Long expected) {
+        if (expected == null || fee.getPaymentRevision() != expected)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Cambió el estado de una cuota. No se guardó ningún cambio. Actualizá el detalle.");
+    }
+
     private static void setPaid(FeeJpaEntity fee, boolean paid, String actor, LocalDateTime now) {
         if (paid && fee.getStatus() != FeeStatus.PAID) {
             fee.setStatus(FeeStatus.PAID);
@@ -143,6 +157,15 @@ public class FeeService {
             fee.setPaymentDate(null);
             fee.setRegisteredByUserId(null);
         }
+    }
+
+    public static String reportStatus(int year, int month, LocalDate due, LocalDate today) {
+        var fee = new FeeJpaEntity();
+        fee.setAcademicYear(year);
+        fee.setMonthNumber(month);
+        fee.setDueDate(due);
+        refreshUnpaid(fee, today);
+        return fee.getStatus().name();
     }
 
     private static void refreshUnpaid(FeeJpaEntity fee, LocalDate today) {

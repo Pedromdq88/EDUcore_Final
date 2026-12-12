@@ -48,17 +48,20 @@ class StaffLeadershipTest {
         auth.setDetails(new SessionAuthFilter.SessionIdentity(initial.id, "school"));
         SecurityContextHolder.getContext().setAuthentication(auth);
 
-        var leadership = new StaffLeadership(tenants, users, new PrincipalDirectorStore(directory.toString()));
+        var store = org.mockito.Mockito.mock(PrincipalDirectorStore.class);
+        var leadership = new StaffLeadership(tenants, users, store);
         assertTrue(leadership.decorate(leadership.read("school"), staff(initial)).isPrincipalDirector());
         leadership.preservePrincipalBeforeAddingDirector(leadership.lock("school"), Rol.DIRECTOR);
 
         when(users.findByTenantIdAndRoleAndEnabledTrueOrderById("school", Rol.DIRECTOR))
                 .thenReturn(List.of(successor, initial));
+        org.mockito.Mockito.verify(store).save("school", initial.id);
+        when(store.read("school")).thenReturn(initial.id);
         assertTrue(leadership.decorate(leadership.read("school"), staff(initial)).isPrincipalDirector());
         assertRecoveryProtection(new StaffLeadership(tenants, users,
-                new PrincipalDirectorStore(directory.resolve("missing").toString())), successor);
-        var invalid = new PrincipalDirectorStore(directory.resolve("invalid").toString());
-        invalid.save("school", "inactive-account");
+                org.mockito.Mockito.mock(PrincipalDirectorStore.class)), successor);
+        var invalid = org.mockito.Mockito.mock(PrincipalDirectorStore.class);
+        when(invalid.read("school")).thenReturn("inactive-account");
         assertRecoveryProtection(new StaffLeadership(tenants, users, invalid), successor);
 
         successor.mustChangePassword = true;
@@ -68,7 +71,9 @@ class StaffLeadershipTest {
         successor.mustChangePassword = false;
         leadership.transfer(leadership.lock("school"), staff(successor), successor.email, "CONFIRMAR");
 
-        var restarted = new StaffLeadership(tenants, users, new PrincipalDirectorStore(directory.toString()));
+        org.mockito.Mockito.verify(store).save("school", successor.id);
+        when(store.read("school")).thenReturn(successor.id);
+        var restarted = new StaffLeadership(tenants, users, store);
         var context = restarted.read("school");
         assertTrue(restarted.decorate(context, staff(successor)).isPrincipalDirector());
         assertFalse(restarted.decorate(context, staff(initial)).isCanDeactivate());

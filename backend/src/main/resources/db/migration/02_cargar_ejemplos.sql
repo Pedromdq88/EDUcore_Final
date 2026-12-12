@@ -63,9 +63,9 @@ INSERT INTO `staff_assignments` (`id`, `staff_id`, `tenant_id`, `subject`, `clas
     ('5db9eb0d-f3fb-11f1-bee5-d85ed3de6a1e', '5db999a9-f3fb-11f1-bee5-d85ed3de6a1e', '5db83708-f3fb-11f1-bee5-d85ed3de6a1e', 'Matemática', '1° Grado (Mañana)', 'MANANA', 1),
     ('5db9ed82-f3fb-11f1-bee5-d85ed3de6a1e', '5db99ae4-f3fb-11f1-bee5-d85ed3de6a1e', '5db83e59-f3fb-11f1-bee5-d85ed3de6a1e', 'Lengua', '1° Año (Mañana)', 'MANANA', 1);
 
-INSERT INTO `students` (`id`, `tenant_id`, `first_name`, `last_name`, `document_number`, `birth_date`, `academic_year`, `classroom`, `student_shift`, `status`, `dni_status`) VALUES
-    ('5db999ad-f3fb-11f1-bee5-d85ed3de6a1e', '5db83708-f3fb-11f1-bee5-d85ed3de6a1e', 'Ana', 'Ferreyra', '89000061', STR_TO_DATE(CONCAT(YEAR(CURRENT_DATE) - 6, '-06-30'), '%Y-%m-%d'), YEAR(CURRENT_DATE), '1° Grado (Mañana)', 'MANANA', 'ACTIVE', 'FISICO'),
-    ('5db99aea-f3fb-11f1-bee5-d85ed3de6a1e', '5db83e59-f3fb-11f1-bee5-d85ed3de6a1e', 'Mateo', 'Quiroga', '89000062', STR_TO_DATE(CONCAT(YEAR(CURRENT_DATE) - 12, '-06-30'), '%Y-%m-%d'), YEAR(CURRENT_DATE), '1° Año (Mañana)', 'MANANA', 'ACTIVE', 'FISICO');
+INSERT INTO `students` (`id`, `tenant_id`, `first_name`, `last_name`, `document_number`, `birth_date`, `academic_year`, `classroom`, `student_shift`, `status`, `dni_status`, `legajo_number`) VALUES
+    ('5db999ad-f3fb-11f1-bee5-d85ed3de6a1e', '5db83708-f3fb-11f1-bee5-d85ed3de6a1e', 'Ana', 'Ferreyra', '89000061', STR_TO_DATE(CONCAT(YEAR(CURRENT_DATE) - 6, '-06-30'), '%Y-%m-%d'), YEAR(CURRENT_DATE), '1° Grado (Mañana)', 'MANANA', 'ACTIVE', 'FISICO', '0001'),
+    ('5db99aea-f3fb-11f1-bee5-d85ed3de6a1e', '5db83e59-f3fb-11f1-bee5-d85ed3de6a1e', 'Mateo', 'Quiroga', '89000062', STR_TO_DATE(CONCAT(YEAR(CURRENT_DATE) - 12, '-06-30'), '%Y-%m-%d'), YEAR(CURRENT_DATE), '1° Año (Mañana)', 'MANANA', 'ACTIVE', 'FISICO', '0001');
 
 INSERT INTO `tutors` (`id`, `tenant_id`, `first_name`, `last_name`, `document_number`, `relationship`, `email`) VALUES
     ('5db999ae-f3fb-11f1-bee5-d85ed3de6a1e', '5db83708-f3fb-11f1-bee5-d85ed3de6a1e', 'Valeria', 'Ferreyra', '30100041', 'MADRE', 'tutor.primaria@onceunidos.example'),

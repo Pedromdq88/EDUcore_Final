@@ -1,0 +1,43 @@
+name: Spring y MySQL
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mysql:
+        image: mysql:8.4
+        ports: ['3306:3306']
+        env:
+          MYSQL_ROOT_PASSWORD: ephemeral_ci
+          MYSQL_DATABASE: educore_sge_test
+          MYSQL_ROOT_HOST: '%'
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pephemeral_ci"
+          --health-interval=5s --health-timeout=5s --health-retries=24
+    env:
+      EDUCORE_MYSQL_INTEGRATION: 'true'
+      SPRING_PROFILES_ACTIVE: test
+      EDUCORE_GMAIL_ENABLED: 'false'
+      TEST_DB_USERNAME: root
+      TEST_DB_PASSWORD: ephemeral_ci
+      TEST_DB_URL: jdbc:mysql://127.0.0.1:3306/educore_sge_test?useSSL=false&allowPublicKeyRetrieval=true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sh mvnw -B verify
+      - run: node qa/campus.cjs
+        env:
+          MYSQL_PWD: ephemeral_ci

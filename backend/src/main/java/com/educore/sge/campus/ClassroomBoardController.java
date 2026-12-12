@@ -56,8 +56,8 @@ public class ClassroomBoardController {
     public record Board(List<Folder> folders, List<Material> materials) {}
     public record Delivery(String studentId, String studentName, String status, String body, String fileName,
                            Instant submittedAt, BigDecimal grade, String feedback, Instant reviewedAt) {}
-    public record DeliveryInput(String body) {}
-    public record Review(BigDecimal grade, String feedback) {}
+    public record DeliveryInput(String body, Instant submittedAt) {}
+    public record Review(BigDecimal grade, String feedback, Instant submittedAt, Instant reviewedAt) {}
     private record Attachment(String name, byte[] bytes) {}
 
     @GetMapping("/board")
@@ -120,6 +120,7 @@ public class ClassroomBoardController {
                      @PathVariable String room, @PathVariable String subject, @PathVariable String post,
                      @RequestPart("data") MaterialInput input, @RequestPart(required = false) MultipartFile file,
                      Authentication actor) {
+        checkTaskOpen(tenant,post);
         forum.requireSpace(tenant, year, room, subject, actor);
         saveMaterial(tenant, year, room, subject, post, input, file, actor);
     }
@@ -262,12 +263,15 @@ public class ClassroomBoardController {
     public void submit(@RequestHeader("X-Institution-Id") String tenant, @PathVariable int year,
             @PathVariable String room, @PathVariable String subject, @PathVariable String post, Authentication actor,
             @RequestPart("data") DeliveryInput input, @RequestPart(required = false) MultipartFile file) {
+        checkTaskOpen(tenant,post);
         var space = forum.requireSpace(tenant, year, room, subject, actor);
         LocalDate due = requireTask(tenant, space, post, true);
         var delivery = roster(tenant, space, post, actor, null, due).stream().findFirst()
                 .orElseThrow(ClassroomBoardController::notFound);
         if (delivery.reviewedAt() != null)
             throw new ResponseStatusException(HttpStatus.CONFLICT, "La entrega ya fue corregida.");
+        if (!java.util.Objects.equals(input.submittedAt(),delivery.submittedAt()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "La entrega cambió en otra sesión. Revisala antes de reemplazarla.");
         String body = optionalText(input.body(), "Entrega", 8000);
         Attachment attachment = readFile(file);
         if (body.isEmpty() && attachment.name() == null)
@@ -293,12 +297,16 @@ public class ClassroomBoardController {
     public void review(@RequestHeader("X-Institution-Id") String tenant, @PathVariable int year,
             @PathVariable String room, @PathVariable String subject, @PathVariable String post,
             @PathVariable String student, @RequestBody Review review, Authentication actor) {
+        checkTaskOpen(tenant,post);
         var space = forum.requireSpace(tenant, year, room, subject, actor);
         LocalDate due = requireTask(tenant, space, post, true);
         var delivery = roster(tenant, space, post, actor, student, due).stream().findFirst()
                 .orElseThrow(ClassroomBoardController::notFound);
         if (delivery.submittedAt() == null)
             throw new ResponseStatusException(HttpStatus.CONFLICT, "El alumno aún no hizo una entrega.");
+        if (!delivery.submittedAt().equals(review.submittedAt()) ||
+                !java.util.Objects.equals(delivery.reviewedAt(),review.reviewedAt()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Cambió la entrega o la corrección. Revisá la última versión.");
         String feedback = optionalText(review.feedback(), "Comentario", 4000);
         BigDecimal grade = review.grade();
         if (grade != null && (grade.signum() < 0 || grade.compareTo(BigDecimal.TEN) > 0
@@ -373,6 +381,18 @@ public class ClassroomBoardController {
                 SELECT id FROM classroom_forum_folders
                 WHERE id = ? AND tenant_id = ? AND classroom_id = ? AND subject_id = ? AND academic_year = ?
                 """, String.class, folder, tenant, room, subject, year).isEmpty()) throw notFound();
+    }
+
+    private void checkTaskOpen(String tenant, String post) {
+        jdbc.queryForList("SELECT id FROM tenants WHERE id=? FOR UPDATE",String.class,tenant);
+        if (!jdbc.queryForList("""
+            SELECT e.id FROM gradebook_evaluations e JOIN gradebook_periods p ON p.id=e.period_id
+            WHERE p.tenant_id=? AND e.source_post_id=? AND
+              (SELECT c.closed FROM gradebook_closures c WHERE c.period_id=e.period_id
+               AND c.classroom_id=e.classroom_id AND c.shift=e.shift ORDER BY c.revision DESC LIMIT 1)=1
+            LIMIT 1
+            """,String.class,tenant,post).isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"La tarea pertenece a un período cerrado.");
     }
 
     private LocalDate requireTask(String tenant, ClassroomForumController.Space space, String post, boolean lock) {

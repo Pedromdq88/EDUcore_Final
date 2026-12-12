@@ -44,10 +44,10 @@ public class FeeController {
             @RequestHeader("X-Institution-Id") String institutionId,
             @PathVariable String studentId,
             @RequestParam(required = false) Integer academicYear,
-            @RequestParam int monthNumber,
+            @RequestParam int monthNumber, @RequestParam long revision,
             Principal principal) {
         String currentUserId = principal != null ? principal.getName() : "ADMIN";
-        return ResponseEntity.ok(feeService.toggleFeePayment(institutionId, studentId, academicYear, monthNumber, currentUserId));
+        return ResponseEntity.ok(feeService.toggleFeePayment(institutionId, studentId, academicYear, monthNumber, revision, currentUserId));
     }
 
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")

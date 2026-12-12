@@ -9,6 +9,12 @@ import java.time.LocalDateTime;
         @UniqueConstraint(name = "unq_student_fee_tenant", columnNames = {"tenant_id", "student_id", "academic_year", "fee_type", "month_number"})
 })
 public class FeeJpaEntity {
+    @Column(name = "payment_revision", nullable = false)
+    private long paymentRevision;
+
+    public long getPaymentRevision() { return paymentRevision; }
+    void advancePaymentRevision() { paymentRevision++; }
+
 
     @Id
     @Column(name = "id", nullable = false, length = 36)

@@ -271,6 +271,16 @@ class EduCoreSgeApplicationTests {
         mvc.perform(as(get(posts), tenant, studentToken)).andExpect(status().isUnauthorized());
     }
 
+    private String reviewed(MockMvc mvc,String tenant,String token,String course,String pupil) throws Exception {
+        String body=mvc.perform(as(get(course+"/drafts"),tenant,token)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<String> stamps=com.jayway.jsonpath.JsonPath.read(body,
+                pupil==null ? "$[*].fingerprint" : "$[?(@.student.id == '"+pupil+"')].fingerprint");
+        assertEquals(1,stamps.size());
+        String target=pupil==null ? "\"revision\":0,\"closed\":true" : "\"studentId\":\""+pupil+"\"";
+        return "{"+target+",\"fingerprints\":[\""+stamps.getFirst()+"\"]}";
+    }
+
     private void verifyGradebook(MockMvc mvc, String tenant, String director, String teacher, String student,
             String tutor, String room, String subject, String pupil, int year) throws Exception {
         String root = "/api/v1/gradebook";
@@ -313,13 +323,17 @@ class EduCoreSgeApplicationTests {
                 {"title":"Evaluación sin corregir","date":"%d-05-09"}
                 """.formatted(year)),tenant,teacher)).andExpect(status().isCreated());
         String notes = """
-                [{"studentId":"%s","grade":7}]
+                [{"studentId":"%s","previous":"","grade":7}]
                 """.formatted(pupil);
         mvc.perform(as(json(put(scores),notes),tenant,admin)).andExpect(status().isForbidden());
         mvc.perform(as(json(put(scores),notes),tenant,teacher)).andExpect(status().isNoContent());
         mvc.perform(as(json(put(sheet+"/remark"),"""
-                {"studentId":"%s","remark":"Buen trabajo durante el período."}
+                {"studentId":"%s","previous":"","remark":"Buen trabajo durante el período."}
                 """.formatted(pupil)),tenant,teacher)).andExpect(status().isNoContent());
+        mvc.perform(as(json(put(scores),notes.replace("7}","5}")),tenant,teacher)).andExpect(status().isConflict());
+        mvc.perform(as(json(put(sheet+"/remark"),"""
+                {"studentId":"%s","previous":"","remark":"Edición desactualizada"}
+                """.formatted(pupil)),tenant,teacher)).andExpect(status().isConflict());
         String preceptor = auth.login(tenant,"preceptor@example.invalid",PASSWORD).token();
         mvc.perform(as(get(course+"/progress"),tenant,preceptor)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].graded").value(2));
@@ -329,9 +343,7 @@ class EduCoreSgeApplicationTests {
                         .value(org.hamcrest.Matchers.contains(7.75)))
                 .andExpect(jsonPath("$[?(@.student.id == '%s')].subjects[0].pending".formatted(pupil))
                         .value(org.hamcrest.Matchers.contains(1)));
-        String publish = """
-                {"studentId":"%s"}
-                """.formatted(pupil);
+        String publish = reviewed(mvc,tenant,admin,course,pupil);
         mvc.perform(as(json(post(course+"/publish"),publish),tenant,teacher)).andExpect(status().isForbidden());
         mvc.perform(as(json(post(course+"/publish"),"{}"),tenant,admin)).andExpect(status().isBadRequest());
         mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
@@ -342,9 +354,12 @@ class EduCoreSgeApplicationTests {
                 .andExpect(jsonPath("$[0].subjects[0].average").value(7.75))
                 .andExpect(jsonPath("$[0].subjects[0].remark").value("Buen trabajo durante el período."))
                 .andExpect(jsonPath("$[0].subjects[0].assessments.length()").value(3));
-        mvc.perform(as(json(put(scores),notes.replace("7}","9}")),tenant,teacher)).andExpect(status().isNoContent());
+        publish = reviewed(mvc,tenant,director,course,pupil);
+        mvc.perform(as(json(put(scores),notes.replace("7}","9}").replace("\"\"","\"7\"")),tenant,teacher)).andExpect(status().isNoContent());
         mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].subjects[0].average").value(7.75));
+        mvc.perform(as(json(post(course+"/publish"),publish),tenant,director)).andExpect(status().isConflict());
+        publish = reviewed(mvc,tenant,director,course,pupil);
         mvc.perform(as(json(post(course+"/publish"),publish),tenant,director)).andExpect(status().isCreated());
         mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].version").value(2))
@@ -366,11 +381,38 @@ class EduCoreSgeApplicationTests {
         String transferred = course.replace(room,newRoom);
         mvc.perform(as(get(transferred + "/drafts"),tenant,admin)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].subjects[0].average").value(8.75));
+        publish = reviewed(mvc,tenant,admin,transferred,pupil);
         mvc.perform(as(json(post(transferred + "/publish"),publish),tenant,admin))
                 .andExpect(status().isCreated());
         mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].version").value(3))
                 .andExpect(jsonPath("$[0].subjects[0].average").value(8.75));
+        String endpoint = course + "/closure";
+        String close = "{\"revision\":0,\"closed\":true}";
+        mvc.perform(as(json(put(endpoint),close),tenant,teacher)).andExpect(status().isForbidden());
+        mvc.perform(as(json(put(endpoint),close),tenant,admin)).andExpect(status().isConflict());
+        jdbc.update("DELETE FROM gradebook_evaluations WHERE period_id=? AND title=?",period,"Evaluación sin corregir");
+        jdbc.update("UPDATE students SET classroom=NULL WHERE tenant_id=? AND id=?",tenant,other);
+        jdbc.update("UPDATE students SET classroom=(SELECT name FROM institution_classrooms_config WHERE id=?) WHERE id=?",room,pupil);
+        entityManager.clear();
+        close = reviewed(mvc,tenant,admin,course,null);
+        mvc.perform(as(json(put(endpoint),close),tenant,admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.closed").value(true));
+        mvc.perform(as(get(cards),tenant,student)).andExpect(status().isOk()).andExpect(jsonPath("$[0].definitive").value(true));
+        jdbc.update("UPDATE students SET classroom='Curso de traslado' WHERE id=?",pupil);
+        entityManager.clear();
+        mvc.perform(as(json(post(transferred+"/publish"),publish),tenant,admin)).andExpect(status().isConflict());
+        mvc.perform(as(get(course+"/drafts"),tenant,admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].student.id").value(pupil));
+        jdbc.update("UPDATE students SET classroom=(SELECT name FROM institution_classrooms_config WHERE id=?) WHERE id=?",room,pupil);
+        entityManager.clear();
+        mvc.perform(as(json(put(scores),notes),tenant,teacher)).andExpect(status().isConflict());
+        mvc.perform(as(json(post(course+"/publish"),publish),tenant,director)).andExpect(status().isConflict());
+        mvc.perform(as(json(put(endpoint),close),tenant,director)).andExpect(status().isConflict());
+        mvc.perform(as(json(put(endpoint),"{\"revision\":1,\"closed\":false}"),tenant,admin)).andExpect(status().isBadRequest());
+        mvc.perform(as(json(put(endpoint),"{\"revision\":1,\"closed\":false,\"reason\":\"Corrección autorizada\"}"),tenant,director))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.closed").value(false));
+        mvc.perform(as(json(put(scores),notes.replace("\"\"","\"9\"")),tenant,teacher)).andExpect(status().isNoContent());
     }
 
     private void verifyFees(MockMvc mvc, String tenant, String director, String tutor, String studentId) throws Exception {
@@ -387,7 +429,7 @@ class EduCoreSgeApplicationTests {
         entityManager.flush();
         String payments = endpoint + "/payments";
         String changes = """
-                [{"monthNumber":0,"paid":true},{"monthNumber":3,"paid":true}]
+                [{"monthNumber":0,"paid":true,"revision":0},{"monthNumber":3,"paid":true,"revision":0}]
                 """;
         mvc.perform(as(json(put(payments), changes), tenant, tutor)).andExpect(status().isForbidden());
         mvc.perform(as(json(put(payments), changes), tenant, director)).andExpect(status().isOk())
@@ -395,7 +437,7 @@ class EduCoreSgeApplicationTests {
         entityManager.flush();
         var paymentTime = jdbc.queryForObject("SELECT payment_date FROM student_fees WHERE student_id=? AND month_number=3",
                 java.time.LocalDateTime.class, studentId);
-        mvc.perform(as(json(put(payments), changes), tenant, director)).andExpect(status().isOk());
+        mvc.perform(as(json(put(payments), changes), tenant, director)).andExpect(status().isConflict());
         entityManager.flush();
         assertEquals(paymentTime, jdbc.queryForObject("SELECT payment_date FROM student_fees WHERE student_id=? AND month_number=3",
                 java.time.LocalDateTime.class, studentId));
@@ -414,7 +456,7 @@ class EduCoreSgeApplicationTests {
                 .andExpect(jsonPath("$.length()").value(11)).andExpect(jsonPath("$[2].status").value("OVERDUE"));
         assertEquals(10, jdbc.queryForObject("SELECT COUNT(*) FROM student_fees WHERE student_id=?", Integer.class, studentId));
         mvc.perform(as(json(put(payments), """
-                [{"monthNumber":3,"paid":false}]
+                [{"monthNumber":3,"paid":false,"revision":1}]
                 """), tenant, director)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[1].status").value("OVERDUE"))
                 .andExpect(jsonPath("$[1].paymentDate").doesNotExist());
@@ -438,17 +480,17 @@ class EduCoreSgeApplicationTests {
                     .andExpect(jsonPath("$[0].teacherId").value(teacherId));
             mvc.perform(as(json(post(schedules), "{}"), tenant, reader)).andExpect(status().isForbidden());
         }
-        String other = UUID.randomUUID().toString();
+        String otherSchedule = UUID.randomUUID().toString();
         jdbc.update("""
             INSERT INTO class_schedules(id,tenant_id,classroom_id,teacher_id,subject_id,subject,teacher_name,
                day_of_week,start_time,end_time,valid_from,valid_until)
             SELECT ?,tenant_id,classroom_id,UUID(),subject_id,subject,teacher_name,
                2,start_time,end_time,valid_from,valid_until FROM class_schedules WHERE id=?
-            """,other,schedule);
+            """,otherSchedule,schedule);
         mvc.perform(as(get(schedules),tenant,teacher)).andExpect(jsonPath("$.length()").value(1));
         for (String reader : java.util.List.of(student,tutor))
             mvc.perform(as(get(schedules),tenant,reader)).andExpect(jsonPath("$.length()").value(2));
-        jdbc.update("DELETE FROM class_schedules WHERE id=?",other);
+        jdbc.update("DELETE FROM class_schedules WHERE id=?",otherSchedule);
         LocalDate classDate = LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires"))
                 .with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.MONDAY));
         String exception = schedules + "/" + schedule + "/exceptions/" + classDate;
@@ -548,8 +590,8 @@ class EduCoreSgeApplicationTests {
         jdbc.update("UPDATE students SET classroom='Curso de asistencia trasladada' WHERE tenant_id=? AND id=?",tenant,pupil);
         jdbc.update("""
                 INSERT INTO students(id,tenant_id,first_name,last_name,document_number,birth_date,
-                                     academic_year,classroom,student_shift)
-                SELECT ?,tenant_id,'Estudiante','Pendiente','89121309',birth_date,academic_year,classroom,student_shift
+                                     academic_year,classroom,student_shift,legajo_number)
+                SELECT ?,tenant_id,'Estudiante','Pendiente','89121309',birth_date,academic_year,classroom,student_shift,'0003'
                 FROM students WHERE id=?
                 """,remaining,pupil);
         jdbc.update("UPDATE academic_enrollment_history SET starts_on=? WHERE classroom_id=? AND student_id IN (?,?)",
@@ -635,8 +677,8 @@ class EduCoreSgeApplicationTests {
         String other = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO students(id, tenant_id, first_name, last_name, document_number, birth_date,
-                                     academic_year, classroom, student_shift)
-                SELECT ?, tenant_id, 'Otro', 'Alumno', '89121301', birth_date, ?, ?, 'MANANA'
+                                     academic_year, classroom, student_shift, legajo_number)
+                SELECT ?, tenant_id, 'Otro', 'Alumno', '89121301', birth_date, ?, ?, 'MANANA','0002'
                 FROM students WHERE id = ?
                 """, other, year, roomName, studentId);
         jdbc.update("DELETE FROM classroom_forum_submissions WHERE post_id = ? AND student_id = ?", task, studentId);
@@ -652,11 +694,19 @@ class EduCoreSgeApplicationTests {
         mvc.perform(as(get(target + "/submissions/" + other + "/file"), tenant, studentToken)).andExpect(status().isNotFound());
         mvc.perform(as(get(target + "/submissions"), tenant, teacherToken)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2));
+        String visible = mvc.perform(as(get(target+"/submissions"),tenant,studentToken))
+                .andReturn().getResponse().getContentAsString();
+        String timestamp = com.jayway.jsonpath.JsonPath.read(visible,"$[0].submittedAt");
         String feedback = """
-                {"grade":8.5,"feedback":"Bien resuelto"}
-                """;
+                {"grade":8.5,"feedback":"Bien resuelto","submittedAt":"%s"}
+                """.formatted(timestamp);
+        mvc.perform(as(multipart(HttpMethod.PUT, target + "/submission").file(campusData("{}")).file(answer),
+                tenant, studentToken)).andExpect(status().isConflict());
+        mvc.perform(as(json(put(submission+"/review"),feedback.replace(timestamp,"2020-01-01T00:00:00Z")),tenant,teacherToken))
+                .andExpect(status().isConflict());
         mvc.perform(as(json(put(submission + "/review"), feedback), tenant, tutorToken)).andExpect(status().isForbidden());
         mvc.perform(as(json(put(submission + "/review"), feedback), tenant, teacherToken)).andExpect(status().isNoContent());
+        mvc.perform(as(json(put(submission + "/review"), feedback), tenant, teacherToken)).andExpect(status().isConflict());
         mvc.perform(as(get(target + "/submissions"), tenant, tutorToken)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].status").value("LATE"))
@@ -805,8 +855,8 @@ class EduCoreSgeApplicationTests {
         String second = "audit-siblings-b";
         String enrollment = """
                 INSERT INTO students(id, tenant_id, first_name, last_name, document_number, birth_date,
-                    academic_year, sibling_count, siblings_in_this_school)
-                VALUES (?, ?, 'Prueba', 'Hermanos', ?, '2022-01-01', 2026, ?, 9)
+                    academic_year, sibling_count, siblings_in_this_school, legajo_number)
+                VALUES (?, ?, 'Prueba', 'Hermanos', ?, '2022-01-01', 2026, ?, 9, UUID())
                 """;
         jdbc.update(enrollment, first, tenantId, "89122441", 3);
         jdbc.update(enrollment, second, tenantId, "89122442", 4);

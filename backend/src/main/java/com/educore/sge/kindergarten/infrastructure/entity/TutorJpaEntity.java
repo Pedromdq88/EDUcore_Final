@@ -7,6 +7,13 @@ import jakarta.persistence.*;
 @Table(name = "tutors")
 public class TutorJpaEntity extends BaseInstitutionEntity {
 
+    @jakarta.persistence.Version
+    @Column(name = "edit_version", nullable = false)
+    private Long editVersion;
+
+    public Long getEditVersion() { return editVersion; }
+    public void setEditVersion(Long editVersion) { this.editVersion = editVersion; }
+
     @Id
     @Column(name = "id", updatable = false, nullable = false)
     private String id;

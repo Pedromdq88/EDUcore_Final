@@ -9,6 +9,7 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class TutorDTO {
 
+    private Long editVersion;
     private String id;
     private String firstName;
     private String lastName;

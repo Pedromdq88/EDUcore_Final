@@ -14,6 +14,13 @@ import java.time.LocalDate;
 @Table(name = "school_profiles")
 public class SchoolProfileJpaEntity {
 
+    @jakarta.persistence.Version
+    @Column(name = "edit_version", nullable = false)
+    private Long editVersion;
+
+    public Long getEditVersion() { return editVersion; }
+    public void setEditVersion(Long editVersion) { this.editVersion = editVersion; }
+
     @Id
     @Column(name = "tenant_id", length = 36, nullable = false)
     private String tenantId;

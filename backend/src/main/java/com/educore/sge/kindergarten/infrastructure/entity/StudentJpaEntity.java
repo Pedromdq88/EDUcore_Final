@@ -20,6 +20,16 @@ import java.util.List;
 @Table(name = "students")
 public class StudentJpaEntity extends BaseInstitutionEntity {
 
+    @jakarta.persistence.Transient
+    private java.util.List<com.educore.sge.kindergarten.application.dto.TutorAssignmentRequest> tutorAssignments;
+
+    @jakarta.persistence.Version
+    @Column(name = "edit_version", nullable = false)
+    private Long editVersion;
+
+    public Long getEditVersion() { return editVersion; }
+    public void setEditVersion(Long editVersion) { this.editVersion = editVersion; }
+
     @Id
     @EqualsAndHashCode.Include
     @Column(name = "id", updatable = false, nullable = false)

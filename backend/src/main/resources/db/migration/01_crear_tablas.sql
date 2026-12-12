@@ -893,3 +893,7 @@ ALTER TABLE report_cards
  ADD COLUMN final_revision INT NULL,
  ADD INDEX ix_report_closure(period_id,final_room_id,shift,final_revision);
 ALTER TABLE student_fees ADD COLUMN payment_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE students ADD COLUMN edit_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE institution_staff ADD COLUMN edit_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tutors ADD COLUMN edit_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE school_profiles ADD COLUMN edit_version BIGINT NOT NULL DEFAULT 0;

@@ -63,7 +63,7 @@ public class TutorService {
         tutor.setCondicionActividad(dto.getCondicionActividad());
         tutor.setConvive(dto.getConvive());
 
-        TutorJpaEntity updated = tutorRepository.save(tutor);
+        TutorJpaEntity updated = tutorRepository.saveAndFlush(tutor);
         return toDTO(updated);
     }
 
@@ -71,6 +71,7 @@ public class TutorService {
     private TutorDTO toDTO(TutorJpaEntity entity) {
         TutorDTO dto = new TutorDTO();
         dto.setId(entity.getId());
+        dto.setEditVersion(entity.getEditVersion());
         dto.setFirstName(entity.getFirstName());
         dto.setLastName(entity.getLastName());
         dto.setDocumentNumber(entity.getDocumentNumber());

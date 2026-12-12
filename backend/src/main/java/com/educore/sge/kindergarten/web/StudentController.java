@@ -174,6 +174,7 @@ public class StudentController {
         student.setSiblingsInThisSchool(siblingIds.size());
         validateStudentIdentityAndContact(student);
         validateStudentDuplicates(institutionId, null, student);
+        student.setEditVersion(null);
         student.setId(UUID.randomUUID().toString());
         student.setTenantId(institutionId);
         if (student.getStatus() == null) {
@@ -230,13 +231,16 @@ public class StudentController {
     }
 
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
+    @org.springframework.transaction.annotation.Transactional
     @PostMapping("/{studentId}/tutors")
     public void linkTutors(@PathVariable String studentId,
                            @RequestHeader("X-Institution-Id") String institutionId,
+                           @org.springframework.web.bind.annotation.RequestParam Long editVersion,
                            @RequestBody List<TutorAssignmentRequest> requests) {
         StudentJpaEntity student = repository.findById(studentId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Alumno no encontrado"));
         if (!institutionId.equals(student.getTenantId())) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Alumno no encontrado");
+        com.educore.sge.shared.RecordVersion.check(student.getEditVersion(),editVersion);
         studentTutorService.assignTutorsToStudent(studentId, requests);
     }
 
@@ -287,7 +291,7 @@ public class StudentController {
         return new Legajo(value);
     }
 
-    public record ClassroomChange(String classroomName, ClassroomShift shift) {}
+    public record ClassroomChange(String classroomName, ClassroomShift shift, Long editVersion) {}
 
     @PreAuthorize("hasAnyRole('DIRECTOR', 'ADMINISTRATIVE')")
     @PatchMapping("/{id}/classroom")
@@ -304,6 +308,7 @@ public class StudentController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "El alumno no pertenece al ciclo lectivo activo.");
         if (request == null || request.shift() == null)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elegí un turno y un aula.");
+        com.educore.sge.shared.RecordVersion.check(student.getEditVersion(),request.editVersion());
         student.setClassroom(classroomAssignmentService.selectExistingClassroom(
                 institutionId, request.shift(), request.classroomName()));
         student.setStudentShift(request.shift());
@@ -325,6 +330,7 @@ public class StudentController {
         if (!institutionId.equals(existing.getTenantId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Este alumno pertenece a otra institución.");
         }
+        com.educore.sge.shared.RecordVersion.check(existing.getEditVersion(),updatedStudent.getEditVersion());
         // Revalidar duplicados también al editar, exceptuando el mismo registro.
         validateStudentIdentityAndContact(updatedStudent);
         validateStudentDuplicates(institutionId, id, updatedStudent);
@@ -393,6 +399,9 @@ public class StudentController {
         existing.setBirthPlace(updatedStudent.getBirthPlace());
         existing.setAddress(updatedStudent.getAddress());
         existing.setContactPhone(updatedStudent.getContactPhone());
-        return repository.save(existing);
+        if (updatedStudent.getTutorAssignments() != null) {
+            studentTutorService.assignTutorsToStudent(id,updatedStudent.getTutorAssignments());
+        }
+        return repository.saveAndFlush(existing);
     }
 }

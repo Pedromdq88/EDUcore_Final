@@ -104,6 +104,7 @@ public class StaffController {
         staff.setDocumentNumber(com.educore.sge.shared.validation.RecordValidation.requiredDni(staff.getDocumentNumber(), "personal"));
         staff.setPhone(com.educore.sge.shared.validation.RecordValidation.optionalPhone(staff.getPhone(), "personal"));
         validateStaffDuplicates(institutionId, null, staff);
+        staff.setEditVersion(null);
         staff.setId(UUID.randomUUID().toString());
 
         staff.setTenantId(institutionId);
@@ -139,6 +140,7 @@ public class StaffController {
         var context = leadership.lock(institutionId);
         StaffJpaEntity existing = findStaff(institutionId, id);
         leadership.requireRoleChange(context, existing, updated.getRole());
+        com.educore.sge.shared.RecordVersion.check(existing.getEditVersion(),updated.getEditVersion());
 
         if (updated.getFirstName() == null || updated.getFirstName().isBlank() ||
             updated.getLastName() == null || updated.getLastName().isBlank()) {

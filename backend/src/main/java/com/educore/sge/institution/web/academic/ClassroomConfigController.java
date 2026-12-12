@@ -202,14 +202,18 @@ public class ClassroomConfigController {
             ClassroomConfigJpaEntity updatedClassroom = repository.saveAndFlush(existingClassroom);
             if (!oldName.equals(name)) {
                 jdbc.update("""
-                        UPDATE students SET classroom=? WHERE tenant_id=? AND classroom=?
+                        UPDATE students SET classroom=?,edit_version=edit_version+1 WHERE tenant_id=? AND classroom=?
                         AND (student_shift=? OR ?='AMBOS' OR (? AND student_shift IS NULL))
                         """,name,tenantId,oldName,oldShift.name(),oldShift.name(),unambiguous);
+                jdbc.update("""
+                        UPDATE institution_staff SET edit_version=edit_version+1 WHERE tenant_id=? AND id IN (
+                          SELECT staff_id FROM staff_assignments WHERE tenant_id=? AND classroom=? AND (shift=? OR ?='AMBOS'))
+                        """,tenantId,tenantId,oldName,oldShift.name(),oldShift.name());
                 jdbc.update("""
                         UPDATE staff_assignments SET classroom=? WHERE tenant_id=? AND classroom=?
                         AND (shift=? OR ?='AMBOS')
                         """,name,tenantId,oldName,oldShift.name(),oldShift.name());
-                if (unambiguous) jdbc.update("UPDATE institution_staff SET classroom=? WHERE tenant_id=? AND classroom=?",name,tenantId,oldName);
+                if (unambiguous) jdbc.update("UPDATE institution_staff SET classroom=?,edit_version=edit_version+1 WHERE tenant_id=? AND classroom=?",name,tenantId,oldName);
             }
 
             return ResponseEntity.ok(updatedClassroom);

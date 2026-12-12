@@ -12,6 +12,12 @@ import java.util.Map;
 /** Errores de reglas de negocio legibles en el formulario Angular. */
 @RestControllerAdvice
 public class ApiErrorAdvice {
+    @ExceptionHandler({org.springframework.dao.OptimisticLockingFailureException.class,
+            jakarta.persistence.OptimisticLockException.class})
+    public ResponseEntity<Map<String,Object>> staleRecord(Exception failure) {
+        return responseStatus(new ResponseStatusException(HttpStatus.CONFLICT, com.educore.sge.shared.RecordVersion.MESSAGE));
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, Object>> accountConflict(DataIntegrityViolationException ex) {
         for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
@@ -29,6 +35,9 @@ public class ApiErrorAdvice {
 
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, Object>> responseStatus(ResponseStatusException ex) {
+        if (com.educore.sge.shared.RecordVersion.MESSAGE.equals(ex.getReason()))
+            return ResponseEntity.status(ex.getStatusCode()).body(Map.of(
+                "status",409,"code","STALE_RECORD","message",ex.getReason()));
         return ResponseEntity.status(ex.getStatusCode()).body(Map.of(
             "status", ex.getStatusCode().value(),
             "message", ex.getReason() == null ? "No se pudo completar la operación." : ex.getReason()

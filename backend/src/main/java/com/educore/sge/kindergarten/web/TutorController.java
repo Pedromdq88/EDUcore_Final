@@ -104,6 +104,7 @@ public class TutorController {
                 tutor.getEmail().equalsIgnoreCase(existing.getEmail()));
             if (duplicateEmail) throw new ResponseStatusException(HttpStatus.CONFLICT, "Ya existe un tutor con ese correo.");
         }
+        tutor.setEditVersion(null);
         tutor.setId(UUID.randomUUID().toString());
         tutor.setTenantId(institutionId);
         TutorJpaEntity saved = repository.save(tutor);
@@ -220,6 +221,7 @@ public class TutorController {
             (current.getEmail() == null || !current.getEmail().equalsIgnoreCase(authentication.getName()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Solo podés editar tu propio perfil.");
         }
+        com.educore.sge.shared.RecordVersion.check(current.getEditVersion(),tutorDto.getEditVersion());
         String dni = com.educore.sge.shared.validation.RecordValidation.requiredDni(tutorDto.getDocumentNumber(), "tutor");
         tutorDto.setPhone(com.educore.sge.shared.validation.RecordValidation.optionalPhone(tutorDto.getPhone(), "tutor"));
         String email = com.educore.sge.shared.validation.RecordValidation.optionalEmail(tutorDto.getEmail(), "tutor");

@@ -23,7 +23,7 @@ SELECT t.id FROM tenants t LEFT JOIN auth_users u
 GROUP BY t.id HAVING COUNT(u.id)=0;
 ```
 
-3. Resolvé los casos con la institución antes de actualizar. Validá el historial de Flyway y aplicá en la copia las migraciones pendientes hasta V16. Si la instalación es manual, verificá la versión del esquema y aplicá en orden solo los scripts que falten. Para una base con V15 corresponde únicamente V16. MySQL puede confirmar cambios DDL por separado. Si falla, recuperá la copia anterior antes de volver a intentar.
+3. Resolvé los casos con la institución antes de actualizar. Validá el historial de Flyway y aplicá en la copia las migraciones pendientes hasta V17. Si la instalación es manual, verificá la versión del esquema y aplicá en orden solo los scripts que falten. Para una base con V15 corresponden V16 y V17, en ese orden. Si ya tiene V16, aplicá únicamente V17. MySQL puede confirmar cambios DDL por separado. Si falla, recuperá la copia anterior antes de volver a intentar.
 4. Una instalación **vacía** puede usar Flyway desde cero o el archivo 01_crear_tablas.sql con Flyway desactivado. No combines ambos métodos. El archivo 02_cargar_ejemplos.sql es exclusivo de demostración. Deshabilitá Gmail en las pruebas.
 5. Verificá el acceso de Dirección, la descarga de adjuntos, los legajos y la separación entre escuelas. Si falla, detené el servicio, restaurá en conjunto archivos, base y código anteriores y repetí las comprobaciones antes de aceptar escrituras.
 
@@ -49,6 +49,8 @@ El botón de estadísticas junto a la campana muestra el ciclo activo. El report
 
 Actualizá el backend y Angular juntos. La migración V16 agrega payment_revision a student_fees con valor inicial cero. No modifica importes ni estados de pago. Las pestañas con la aplicación anterior deben actualizarse antes de editar.
 
+- V17 agrega edit_version a students, institution_staff, tutors y school_profiles. Si instalás desde 01_crear_tablas.sql las columnas ya están incluidas. Evitá ejecutar dos veces el mismo ALTER TABLE.
+- Enviá el editVersion obtenido al abrir la ficha. La comparación abarca la ficha completa, incluidas las ediciones desde Mi perfil. El error STALE_RECORD permite actualizar la página o cancelar para copiar lo escrito. Una solicitud institucional pendiente anterior a V17 debe rechazarse y volver a cargarse con la versión actual. Los cambios SQL manuales deben incrementar edit_version para que los formularios abiertos detecten la modificación.
 - Un cambio en la misma cuota invalida la revisión anterior. Meses distintos se pueden guardar independientemente. Ante conflicto, se rechaza el lote entero.
 - Notas y observaciones comparan el valor visto al abrir la planilla. Quitar una evaluación requiere la versión de sus notas. La publicación y el cierre comparan los borradores revisados con los actuales, incluidas las versiones publicadas.
 - Las entregas y correcciones comparan las fechas de envío y revisión. Al recibir un conflicto, copiá cualquier texto que quieras conservar antes de cerrar la ventana.

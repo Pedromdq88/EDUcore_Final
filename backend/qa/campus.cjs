@@ -124,6 +124,64 @@ await call(draft,'DELETE',undefined,teacher);
 assert.deepEqual(JSON.parse(await call(draft,'GET',undefined,teacher)),[]);
 console.log('Borrador privado OK');
 
+// Dos formularios con la misma versión. La segunda edición nunca debe sobrescribir la primera.
+{
+  const get=async(path,token=director)=>JSON.parse(await call(path,'GET',undefined,token));
+  const change=async(path,original,fields,token=director)=>{
+    assert.ok(Number.isInteger(original.editVersion),path);
+    const updated=JSON.parse(await call(path,'PUT',{...original,...fields},token));
+    assert.ok(updated.editVersion>original.editVersion,path+' debe avanzar la versión');
+    await call(path,'PUT',original,token,409);
+    return updated;
+  };
+  const studentPath='/students/'+family.rows[0].id;
+  const pupil=await get(studentPath);
+  delete pupil.tutorAssignments;
+  const assignments=pupil.tutors.map((t,i)=>({tutorId:t.id,isPrimary:i===0}));
+  delete pupil.tutors;
+  const edited=await change(studentPath,pupil,{firstName:'Martina',tutorAssignments:assignments});
+  await call(studentPath,'PUT',{...edited,firstName:'Importante',tutorAssignments:[]},director,400);
+  assert.equal((await get(studentPath)).firstName,'Martina');
+  console.log('Alumno y tutores en una transacción OK');
+  const relative=(await get('/tutors')).find(t=>t.id===assignments[0].tutorId);
+  await change('/tutors/'+relative.id,relative,{firstName:'Estela'});
+  console.log('Ficha de tutor OK');
+  const self=await get('/profile/staff',teacher);
+  const staffPath='/institution/staff/'+self.id;
+  const staffRecord=await get(staffPath);
+  await change('/profile/staff',self,{firstName:'Teresa'},teacher);
+  await call(staffPath,'PUT',staffRecord,director,409);
+  await change(staffPath,await get(staffPath),{firstName:'Elena'});
+  console.log('Personal y Mi perfil OK');
+  const school='/institution/profile';
+  const original=(await get(school)).profile;
+  const ticket=JSON.parse(await call(school+'/tickets','POST',{reason:'Revisión de contacto',proposedData:original},admin));
+  await change(school,original,{city:'Mar del Plata Centro'});
+  await call(school+'/tickets/'+ticket.id+'/resolve?approve=true','POST',{},director,409);
+  assert.equal((await get(school)).profile.city,'Mar del Plata Centro');
+  console.log('Configuración y aprobación desactualizada OK');
+  async function simultaneous(path,original,field,values){
+    const results=await Promise.all([director,admin].map(async(token,i)=>{
+      const response=await fetch(base+path,{method:'PUT',headers:{'X-Institution-Id':tenant,
+        Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({...original,[field]:values[i]})});
+      const json=await response.json();
+      return {status:response.status,code:json.code,value:values[i]};
+    }));
+    assert.deepEqual(results.map(r=>r.status).sort(),[200,409],path);
+    assert.equal(results.find(r=>r.status===409).code,'STALE_RECORD',path);
+    const stored=await get(path==='/tutors/'+relative.id?'/tutors':path);
+    const current=Array.isArray(stored)?stored.find(t=>t.id===relative.id):stored.profile??stored;
+    assert.equal(current[field],results.find(r=>r.status===200).value);
+  }
+  const latestPupil=await get(studentPath);
+  delete latestPupil.tutors;
+  await simultaneous(studentPath,{...latestPupil,tutorAssignments:assignments},'firstName',['Mara','Ana']);
+  await simultaneous('/tutors/'+relative.id,(await get('/tutors')).find(t=>t.id===relative.id),'firstName',['Sara','Rosa']);
+  await simultaneous(staffPath,await get(staffPath),'firstName',['Clara','Lucia']);
+  await simultaneous(school,(await get(school)).profile,'city',['Centro','Norte']);
+  console.log('Cuatro ediciones simultáneas de Dirección y Administración OK');
+}
 // Ensayo de recuperación limitado al esquema efímero de esta prueba.
 const restored=db+'_restore';
 const dump=cp.spawnSync(process.env.DUMP_BIN || 'mysqldump',

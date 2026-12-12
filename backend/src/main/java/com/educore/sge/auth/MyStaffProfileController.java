@@ -27,9 +27,9 @@ public class MyStaffProfileController {
     public record Assignment(String classroom, String subject, String shift) {}
     public record StaffProfile(String id, String firstName, String lastName,
             String documentNumber, String phone, String email, String role,
-            LocalDate hireDate, String classroom, List<Assignment> assignments) {}
+            LocalDate hireDate, String classroom, List<Assignment> assignments, Long editVersion) {}
     public record PersonalUpdate(String firstName, String lastName,
-            String documentNumber, String phone) {}
+            String documentNumber, String phone, Long editVersion) {}
 
     private StaffJpaEntity currentStaff(Authentication authentication, String tenantId) {
         if (authentication == null || !authentication.isAuthenticated()) {
@@ -49,7 +49,7 @@ public class MyStaffProfileController {
                 a.getShift() == null ? "" : a.getShift().name())).toList();
         return new StaffProfile(person.getId(), person.getFirstName(), person.getLastName(),
             person.getDocumentNumber(), person.getPhone(), person.getEmail(),
-            person.getRole().name(), person.getHireDate(), person.getClassroom(), assignments);
+            person.getRole().name(), person.getHireDate(), person.getClassroom(), assignments, person.getEditVersion());
     }
 
     @GetMapping
@@ -68,6 +68,7 @@ public class MyStaffProfileController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Datos personales incompletos");
         }
         var person = currentStaff(authentication, tenantId);
+        com.educore.sge.shared.RecordVersion.check(person.getEditVersion(),data.editVersion());
         String firstName = RecordValidation.requiredText(data.firstName(), "Nombre", 20);
         String lastName = RecordValidation.requiredText(data.lastName(), "Apellido", 20);
         if (firstName.length() < 2 || lastName.length() < 2 ||
@@ -93,6 +94,6 @@ public class MyStaffProfileController {
         person.setLastName(lastName);
         person.setPhone(phone);
         person.setDocumentNumber(dni.isEmpty() ? null : dni);
-        return toProfile(staff.save(person));
+        return toProfile(staff.saveAndFlush(person));
     }
 }

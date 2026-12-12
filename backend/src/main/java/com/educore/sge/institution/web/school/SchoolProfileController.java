@@ -96,7 +96,7 @@ public class SchoolProfileController {
         }
 
         updated.setTenantId(institutionId);
-        Integer previousYear = activeYearForUpdate(institutionId);
+        Integer previousYear = activeYearForUpdate(institutionId, updated.getEditVersion());
         boolean director = authentication != null && authentication.getAuthorities().stream()
                 .anyMatch(authority -> authority.getAuthority().equals("ROLE_DIRECTOR"));
         if (updated.getAcademicYear() == null) {
@@ -130,6 +130,9 @@ public class SchoolProfileController {
 
         String reason = (String) body.get("reason");
         Object proposedData = body.get("proposedData");
+        if (!(proposedData instanceof Map<?,?> values) || !(values.get("editVersion") instanceof Number version))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, com.educore.sge.shared.RecordVersion.MESSAGE);
+        activeYearForUpdate(institutionId,version.longValue());
 
         if (reason == null || reason.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debe ingresar el motivo de la modificación.");
@@ -159,18 +162,21 @@ public class SchoolProfileController {
             @PathVariable String ticketId,
             @RequestParam boolean approve) {
 
-        SchoolChangeTicketJpaEntity ticket = ticketRepository.findById(ticketId)
+        SchoolChangeTicketJpaEntity ticket = ticketRepository.findForUpdate(ticketId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Ticket no encontrado"));
 
         if (!institutionId.equals(ticket.getTenantId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No pertenece a esta institución.");
         }
 
+        if (!"PENDING".equals(ticket.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "La solicitud ya fue resuelta en otra sesión.");
+        }
         if (approve) {
             try {
                 SchoolProfileJpaEntity entity = objectMapper.readValue(ticket.getProposedDataJson(), SchoolProfileJpaEntity.class);
                 entity.setTenantId(institutionId);
-                entity.setAcademicYear(activeYearForUpdate(institutionId));
+                entity.setAcademicYear(activeYearForUpdate(institutionId, entity.getEditVersion()));
                 entity.setCutoffDate(LocalDate.of(entity.getAcademicYear(), 6, 30));
                 profileRepository.save(entity);
                 ticket.setStatus("APPROVED");
@@ -187,9 +193,12 @@ public class SchoolProfileController {
         return ResponseEntity.ok(Map.of("message", approve ? "Ticket aprobado" : "Ticket rechazado"));
     }
 
-    private Integer activeYearForUpdate(String institutionId) {
+    private Integer activeYearForUpdate(String institutionId, Long version) {
         return profileRepository.findForUpdate(institutionId)
-                .map(SchoolProfileJpaEntity::getAcademicYear)
+                .map(profile -> {
+                    com.educore.sge.shared.RecordVersion.check(profile.getEditVersion(),version);
+                    return profile.getAcademicYear();
+                })
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "No hay un ciclo lectivo activo."));
     }
 }

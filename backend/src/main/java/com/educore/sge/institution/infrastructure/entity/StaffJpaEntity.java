@@ -20,6 +20,13 @@ import java.util.List;
 @Table(name = "institution_staff")
 public class StaffJpaEntity extends BaseInstitutionEntity {
 
+    @jakarta.persistence.Version
+    @Column(name = "edit_version", nullable = false)
+    private Long editVersion;
+
+    public Long getEditVersion() { return editVersion; }
+    public void setEditVersion(Long editVersion) { this.editVersion = editVersion; }
+
     @Id
     @Column(name = "id", updatable = false, nullable = false, length = 36)
     private String id;
@@ -72,6 +79,7 @@ public class StaffJpaEntity extends BaseInstitutionEntity {
     @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
     private boolean canReceiveDirectorship;
 
+    @org.hibernate.annotations.OptimisticLock(excluded = false)
     @OneToMany(mappedBy = "staff", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @com.fasterxml.jackson.annotation.JsonManagedReference
     private List<StaffAssignmentJpaEntity> assignments = new ArrayList<>();
